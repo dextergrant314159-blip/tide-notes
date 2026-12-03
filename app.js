@@ -687,7 +687,8 @@
     const grok = usageMeter('Grok Bot', 'weekly', usage.grokBot, stopAt);
     const claude = usageMeter('Claude', 'weekly', usage.claude, stopAt);
     const session = sessionRow(usage.claudeSession, now, stopAt);
-    if (!grok && !claude && !session) {
+    const muse = usageMeter('Muse', 'weekly', usage.muse, stopAt);
+    if (!grok && !claude && !session && !muse) {
       return null;
     }
     return h(
@@ -697,6 +698,7 @@
       grok,
       claude,
       session,
+      muse,
       h(
         'p',
         { className: 'usage-note' },
@@ -842,12 +844,15 @@
         const session = sessionResetPassed(u.claudeSession, Date.now())
           ? ' Claude session has resumed and is waiting for a new reading.'
           : usageSpeak('Claude session', u.claudeSession, { weekly: false });
+        const muse = usageSpeak('Muse weekly', u.muse);
         const stop =
           grok || claude
             ? ` Development stops around ${pct(stopAt)} percent Grok Bot weekly usage.`
             : '';
         speak(
-          `Status report. ${flagLine()} ${data.statusLine || ''}${grok}${claude}${session}${stop} ${n(open().length, 'decision is', 'decisions are')} in the queue. Data as of ${data.updated}.`,
+          `Status report. ${flagLine()} ${data.statusLine || ''}${grok}${claude}${session}${muse}` +
+            `${stop} ${n(open().length, 'decision is', 'decisions are')} in the queue. ` +
+            `Data as of ${data.updated}.`,
         );
       },
       waiting() {
