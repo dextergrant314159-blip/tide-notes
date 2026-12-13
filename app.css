@@ -929,3 +929,92 @@ body {
     opacity: 1;
   }
 }
+
+/* ---- Auto-fill: source and age lines, stale greying, AI meters, open items, accuracy ---- */
+
+.src-age {
+  font-size: 0.72rem;
+  line-height: 1.3;
+  opacity: 0.7;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+/* Anything past its freshness window, or generated while the generator is stopped. */
+.is-stale-field,
+.is-stale-field .usage-fill,
+.src-age.is-stale-field {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+
+.autofill-stopped {
+  font-weight: 700;
+  color: #9a9a9a;
+  letter-spacing: 0.02em;
+}
+
+.usage-row.usage-ai .ai-capped-text {
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.usage-row.usage-ai .ai-nodata-text {
+  opacity: 0.6;
+  font-style: italic;
+}
+
+/* The three AI meters never take the amber or red stop-line outline. */
+.usage-row.usage-ai {
+  outline: none;
+  box-shadow: none;
+}
+
+.chip.auto-closed {
+  opacity: 0.8;
+}
+
+.chip.zombie {
+  filter: grayscale(1);
+}
+
+.proj-activity {
+  font-size: 0.8rem;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.bot-autofill .open-items-head {
+  font-size: 0.8rem;
+  font-weight: 700;
+  margin-top: 6px;
+}
+
+.bot-autofill .open-items {
+  margin: 4px 0 0;
+  padding-left: 1.1em;
+  font-size: 0.8rem;
+}
+
+.bot-autofill .open-items li {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+
+.accuracy-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.accuracy-table th,
+.accuracy-table td {
+  text-align: left;
+  padding: 3px 6px;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.25);
+}
+
+/* Every count stays visible beside the rate; a narrow phone scrolls the table instead. */
+.accuracy {
+  overflow-x: auto;
+}

@@ -190,6 +190,318 @@
     return 'Now: ';
   };
 
+  // BEGIN tide-freshness (browser copy of tools/tide-freshness.mjs; a test keeps the two equal)
+  const TIDE_MINUTE_MS = 60 * 1000;
+  const TIDE_HOUR_MS = 60 * TIDE_MINUTE_MS;
+  const TIDE_DAY_MS = 24 * TIDE_HOUR_MS;
+  const TIDE_DEFAULT_INTERVAL_SEC = 600;
+  const TIDE_HEARTBEAT_TICKS = 3;
+  const TIDE_WINDOWS = {
+    grokBot: 30 * TIDE_MINUTE_MS,
+    claude: 30 * TIDE_MINUTE_MS,
+    claudeSession: 30 * TIDE_MINUTE_MS,
+    muse: 24 * TIDE_HOUR_MS,
+    copilot: 24 * TIDE_HOUR_MS,
+    gemini: 24 * TIDE_HOUR_MS,
+    chatgpt: 24 * TIDE_HOUR_MS,
+    botLast: 48 * TIDE_HOUR_MS,
+    projectActivity: 14 * TIDE_DAY_MS,
+  };
+
+  /** Short age such as "just now", "12m ago", "5h ago" or "3d ago". */
+  function ageText(ageMs) {
+    if (ageMs < TIDE_MINUTE_MS) {
+      return 'just now';
+    }
+    if (ageMs < TIDE_HOUR_MS) {
+      return `${Math.floor(ageMs / TIDE_MINUTE_MS)}m ago`;
+    }
+    if (ageMs < TIDE_DAY_MS) {
+      return `${Math.floor(ageMs / TIDE_HOUR_MS)}h ago`;
+    }
+    return `${Math.floor(ageMs / TIDE_DAY_MS)}d ago`;
+  }
+
+  /** "3d" from one day up, else whole hours with a floor of 1. */
+  function staleSpan(ageMs) {
+    if (ageMs >= TIDE_DAY_MS) {
+      return `${Math.floor(ageMs / TIDE_DAY_MS)}d`;
+    }
+    return `${Math.max(1, Math.floor(ageMs / TIDE_HOUR_MS))}h`;
+  }
+
+  /** Freshness of one timestamped field: { state: fresh|stale|unknown, text }. */
+  function freshnessLabel(at, windowMs, nowMs) {
+    const stamp = typeof at === 'string' ? Date.parse(at) : NaN;
+    if (!Number.isFinite(stamp)) {
+      return { state: 'unknown', text: 'age unknown' };
+    }
+    const age = Math.max(0, nowMs - stamp);
+    if (age <= windowMs) {
+      return { state: 'fresh', text: ageText(age) };
+    }
+    return { state: 'stale', text: `stale (${staleSpan(age)})` };
+  }
+
+  /** What one Copilot / Gemini / ChatGPT meter shows now (a passed reset shows no data). */
+  function aiMeterView(meter, nowMs, windowMs = TIDE_WINDOWS.copilot) {
+    if (!meter || typeof meter !== 'object') {
+      return { state: 'nodata' };
+    }
+    if (meter.state === 'reading' && Number.isFinite(meter.percent)) {
+      return {
+        state: 'reading',
+        percent: meter.percent,
+        freshness: freshnessLabel(meter.at, windowMs, nowMs),
+      };
+    }
+    if (meter.state !== 'capped') {
+      return { state: 'nodata' };
+    }
+    const reset = typeof meter.resetsAt === 'string' ? Date.parse(meter.resetsAt) : NaN;
+    if (Number.isFinite(reset)) {
+      if (reset <= nowMs) {
+        return { state: 'nodata' };
+      }
+      return {
+        state: 'capped',
+        resetsAt: meter.resetsAt,
+        freshness: freshnessLabel(meter.at, Infinity, nowMs),
+      };
+    }
+    return { state: 'capped', freshness: freshnessLabel(meter.at, windowMs, nowMs) };
+  }
+
+  /** Header failsafe: "auto-fill stopped (Nd)" once the generator misses 3 ticks. */
+  function heartbeatView(generated, nowMs) {
+    if (!generated || typeof generated !== 'object') {
+      return { stale: false, text: '' };
+    }
+    const tick =
+      Number.isFinite(generated.intervalSec) && generated.intervalSec > 0
+        ? generated.intervalSec
+        : TIDE_DEFAULT_INTERVAL_SEC;
+    const at = typeof generated.at === 'string' ? Date.parse(generated.at) : NaN;
+    if (!Number.isFinite(at)) {
+      return { stale: true, text: 'auto-fill stopped (age unknown)' };
+    }
+    const age = Math.max(0, nowMs - at);
+    if (age > TIDE_HEARTBEAT_TICKS * tick * 1000) {
+      return { stale: true, text: `auto-fill stopped (${staleSpan(age)})` };
+    }
+    return { stale: false, text: '' };
+  }
+  // END tide-freshness
+
+  // ---- Auto-fill: source and age lines, AI meters, bot items, accuracy ----------------------
+
+  /** Text from page data, capped; anything that is not text becomes empty. */
+  function capText(value, max) {
+    return typeof value === 'string' ? value.slice(0, max) : '';
+  }
+
+  /** True when the payload's generator heartbeat is older than 3 ticks. */
+  function autoFillStopped(nowMs) {
+    return heartbeatView(current && current.generated, nowMs).stale;
+  }
+
+  /**
+   * Small "source · age" line under a field. Past its window the line greys out and reads
+   * "stale (...)"; a generated field also greys out when the generator itself has stopped.
+   */
+  function srcAge(source, at, windowMs, nowMs, forceStale) {
+    const label = freshnessLabel(at, windowMs, nowMs);
+    const stale = forceStale || label.state === 'stale';
+    const age = forceStale && label.state === 'fresh' ? 'stale (auto-fill stopped)' : label.text;
+    return h(
+      'div',
+      { className: 'src-age' + (stale ? ' is-stale-field' : '') },
+      (capText(source, 120) || 'source unknown') + ' · ' + age,
+    );
+  }
+
+  /** Pacific clock text for a reset instant, e.g. "Mon 7:24 AM PT". */
+  function resetClock(iso) {
+    const ms = Date.parse(iso || '');
+    if (!Number.isFinite(ms)) {
+      return '';
+    }
+    const text = new Date(ms).toLocaleString('en-US', {
+      timeZone: 'America/Los_Angeles',
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    return text + ' PT';
+  }
+
+  /**
+   * One Copilot / Gemini / ChatGPT row (also used for a reviewer meter with no data): a percent
+   * bar, "CAPPED until <time>", or "no data". These rows never take the amber or red outline.
+   */
+  function aiMeterRow(name, meter, nowMs, allStale) {
+    const slot = meter && typeof meter === 'object' ? meter : {};
+    const view = aiMeterView(slot, nowMs, TIDE_WINDOWS.copilot);
+    const forced = allStale && slot.origin === 'generated';
+    const stale = forced || (view.freshness && view.freshness.state === 'stale');
+    const label = h(
+      'span',
+      { className: 'usage-label' },
+      h('span', { className: 'usage-name' }, name),
+      h('span', { className: 'usage-kind' }, view.state === 'nodata' ? '' : view.state),
+    );
+    let value;
+    if (view.state === 'reading') {
+      const v = pct(view.percent);
+      value = [
+        h(
+          'div',
+          {
+            className: 'usage-bar',
+            role: 'progressbar',
+            'aria-valuemin': '0',
+            'aria-valuemax': '100',
+            'aria-valuenow': String(v),
+            'aria-label': name + ' usage ' + v + ' percent',
+          },
+          h('div', {
+            className: 'fill usage-fill',
+            'aria-hidden': 'true',
+            style: { width: v + '%' },
+          }),
+        ),
+        h('span', { className: 'usage-pct' }, v + '%'),
+      ];
+    } else if (view.state === 'capped') {
+      const until = view.resetsAt ? 'CAPPED until ' + resetClock(view.resetsAt) : '';
+      value = [h('span', { className: 'ai-capped-text' }, until || 'CAPPED (reset time unknown)')];
+    } else {
+      value = [h('span', { className: 'ai-nodata-text' }, 'no data')];
+    }
+    let meta = null;
+    if (view.state !== 'nodata') {
+      const source = capText(slot.source, 120) + (slot.inferred ? ' · inferred' : '');
+      // A cap with a reset time is current until the reset; everything else has the 24 h window.
+      const windowMs = view.resetsAt ? Infinity : TIDE_WINDOWS.copilot;
+      meta = srcAge(source, slot.at, windowMs, nowMs, forced);
+    } else if (slot.reason) {
+      meta = h('div', { className: 'src-age' }, capText(slot.reason, 160));
+    }
+    return h(
+      'div',
+      {
+        className: 'usage-row usage-ai ai-' + view.state + (stale ? ' is-stale-field' : ''),
+        'data-ai-meter': name,
+      },
+      label,
+      ...value,
+      meta,
+    );
+  }
+
+  /** Last-line source (avoiding "posted by hand" for generated lines) and age, plus open items. */
+  function botAutoFill(bot, nowMs, allStale) {
+    if (!bot || typeof bot !== 'object') {
+      return null;
+    }
+    const generated = bot.lastOrigin === 'generated';
+    // A bot with no line at all ('none') must not be labelled "posted by hand" either.
+    // An empty or missing last line has no source either, whatever lastOrigin says.
+    const noLine = typeof bot.last !== 'string' || bot.last.trim() === '' || bot.last === 'no data';
+    const noSource = generated || bot.lastOrigin === 'none' || noLine;
+    const lastSource = bot.lastSource || (noSource ? 'no source' : 'posted by hand');
+    const parts = [
+      srcAge(lastSource, bot.lastAt, TIDE_WINDOWS.botLast, nowMs, allStale && generated),
+    ];
+    if (Number.isFinite(bot.openCount)) {
+      parts.push(h('div', { className: 'open-items-head' }, 'open items: ' + bot.openCount));
+      const items = Array.isArray(bot.open) ? bot.open : [];
+      if (items.length) {
+        parts.push(
+          h(
+            'ul',
+            { className: 'open-items' + (allStale ? ' is-stale-field' : '') },
+            ...items.map((item) =>
+              h(
+                'li',
+                {},
+                h('span', {}, capText(item.text, 160)),
+                srcAge(item.source, item.since, Infinity, nowMs, false),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+    return h('div', { className: 'bot-autofill' }, ...parts);
+  }
+
+  /** Builder and reviewer accuracy from the ledger; reviewer rates show defects found. */
+  function accuracyTable(generated, nowMs, allStale) {
+    const rows =
+      generated && Array.isArray(generated.accuracy)
+        ? generated.accuracy
+            .filter((row) => row && typeof row === 'object' && !Array.isArray(row))
+            .slice(0, 60)
+        : [];
+    if (!rows.length) {
+      return null;
+    }
+    const num = (v) => (Number.isFinite(v) ? String(v) : '?');
+    const cell = (text) => h('td', {}, text);
+    const rateText = (row) =>
+      Number.isFinite(row.errorsPerRow)
+        ? row.errorsPerRow.toFixed(2) + (row.role === 'reviewer' ? ' found' : '')
+        : 'no rate';
+    const heads = [
+      'Role',
+      'Name',
+      'Rows',
+      'Rows with known errors',
+      'Errors',
+      'Unknown',
+      'Per row',
+    ];
+    const windowMs =
+      TIDE_HEARTBEAT_TICKS * (generated.intervalSec || TIDE_DEFAULT_INTERVAL_SEC) * 1000;
+    return h(
+      'section',
+      { className: 'accuracy', 'aria-label': 'Build and review accuracy' },
+      h('h2', {}, 'ACCURACY'),
+      h(
+        'table',
+        { className: 'accuracy-table' + (allStale ? ' is-stale-field' : '') },
+        h('thead', {}, h('tr', {}, ...heads.map((text) => h('th', {}, text)))),
+        h(
+          'tbody',
+          {},
+          ...rows.map((row) =>
+            h(
+              'tr',
+              {},
+              cell(row.role === 'reviewer' ? 'reviewer' : 'builder'),
+              cell(capText(row.name, 60)),
+              cell(num(row.rows)),
+              cell(num(row.rowsWithKnownErrors)),
+              cell(num(row.errorsKnown)),
+              cell(num(row.unknown)),
+              cell(rateText(row)),
+            ),
+          ),
+        ),
+      ),
+      h(
+        'p',
+        { className: 'accuracy-note' },
+        'Builder rows: errors per row. Reviewer rows: defects found per row reviewed, not the ' +
+          "reviewer's own error rate.",
+      ),
+      srcAge('review ledger', generated.at, windowMs, nowMs, allStale),
+    );
+  }
+
   /** Last-touch instant from updatedAt (ISO). Zero if the stamp is missing. */
   const touchedMs = (p) => {
     const ms = Date.parse(p && p.updatedAt ? p.updatedAt : '');
@@ -211,10 +523,20 @@
     return ms > 0 && Date.now() - ms >= STALE_MS;
   };
 
+  /** A zombie's chip text, e.g. "stale (9d)", from the last time anything touched it. */
+  const zombieLabel = (p, nowMs) => {
+    const label = freshnessLabel(p.zombieSince, 0, nowMs);
+    return label.state === 'unknown' ? 'stale (age unknown)' : label.text;
+  };
+
   function projectCard(p) {
     const state = projState(p);
-    const v = pct(p.percent);
+    // Cards found only in git have no percent: the generator never invents one.
+    const hasPercent = Number.isFinite(p.percent);
+    const v = hasPercent ? pct(p.percent) : 0;
     const stale = projectIsStale(p);
+    const nowMs = Date.now();
+    const allStale = autoFillStopped(nowMs);
     const line =
       state === 'waiting'
         ? h(
@@ -230,9 +552,31 @@
             p.status || '',
           );
     const chips = [h('span', { className: 'chip ' + state }, STATES[state])];
-    if (stale) {
+    if (p.autoClosed) {
+      chips.push(h('span', { className: 'chip auto-closed' }, 'auto-closed'));
+    }
+    if (p.zombie) {
+      chips.push(h('span', { className: 'chip stale-tag zombie' }, zombieLabel(p, nowMs)));
+    } else if (stale) {
       chips.push(h('span', { className: 'chip stale-tag' }, 'Stale'));
     }
+    const activity = p.lastActivity
+      ? [
+          h('div', { className: 'proj-activity' }, p.lastActivity.text),
+          srcAge(
+            p.lastActivity.source,
+            p.lastActivity.at,
+            TIDE_WINDOWS.projectActivity,
+            nowMs,
+            allStale,
+          ),
+        ]
+      : [];
+    const estimate = hasPercent
+      ? `~${v}% est.`
+      : Number.isFinite(p.commitsLast7d)
+        ? `${p.commitsLast7d} commits in 7 days`
+        : 'no percent';
     return h(
       'article',
       { className: 'proj ' + state + (stale ? ' is-stale' : '') },
@@ -242,32 +586,41 @@
         h('h3', { className: 'proj-name' }, p.name),
         h('div', { className: 'chips' }, ...chips),
       ),
-      h(
-        'div',
-        {
-          className: 'bar',
-          role: 'progressbar',
-          'aria-valuemin': '0',
-          'aria-valuemax': '100',
-          'aria-valuenow': String(v),
-          'aria-valuetext': `about ${v}% (estimate)`,
-          'aria-label': p.name + ' estimated progress',
-        },
-        h('div', { className: 'fill ' + state, 'aria-hidden': 'true', style: { width: v + '%' } }),
-      ),
+      hasPercent
+        ? h(
+            'div',
+            {
+              className: 'bar',
+              role: 'progressbar',
+              'aria-valuemin': '0',
+              'aria-valuemax': '100',
+              'aria-valuenow': String(v),
+              'aria-valuetext': `about ${v}% (estimate)`,
+              'aria-label': p.name + ' estimated progress',
+            },
+            h('div', {
+              className: 'fill ' + state,
+              'aria-hidden': 'true',
+              style: { width: v + '%' },
+            }),
+          )
+        : null,
       h(
         'div',
         { className: 'proj-meta' },
-        h('span', {}, `~${v}% est.`),
+        h('span', {}, estimate),
         h('span', {}, [p.owner, p.updated].filter(Boolean).join(' · ')),
       ),
       line,
       state === 'waiting' && p.status && p.waiting_on
         ? h('div', { className: 'proj-note' }, p.status)
         : null,
+      p.autoClosed
+        ? h('div', { className: 'proj-note' }, 'Closed automatically: ' + p.closedReason)
+        : null,
+      ...activity,
     );
   }
-
   function formatUsageAt(at) {
     const ms = Date.parse(at || '');
     if (!Number.isFinite(ms)) {
@@ -575,10 +928,13 @@
     const v = pct(slot.percent);
     const resetLine = usageResetLine(slot, { weekly: weekly });
     const session = !weekly;
+    const meta = meterSourceLine(slot, options, now);
     return h(
       'div',
       {
-        className: usageRowClass('usage-row' + (session ? ' usage-session' : ''), tone, resumed),
+        className:
+          usageRowClass('usage-row' + (session ? ' usage-session' : ''), tone, resumed) +
+          meta.staleClass,
         'data-usage-row': '1',
         'data-usage-percent': String(slot.percent),
         'data-usage-resets-at': slot.resetsAt || '',
@@ -615,7 +971,20 @@
       ),
       h('span', { className: 'usage-pct' }, v + '%'),
       h('span', { className: 'usage-at' }, resetLine),
+      meta.line,
     );
+  }
+
+  /**
+   * Source and age under a weekly or session meter. A hand meter with no source says so; a
+   * generated reading also greys out when the generator has stopped.
+   */
+  function meterSourceLine(slot, options, nowMs) {
+    const windowMs = TIDE_WINDOWS[(options && options.windowKey) || 'grokBot'];
+    const forced = !!(options && options.allStale) && slot.origin === 'generated';
+    const line = srcAge(slot.source || 'posted by hand', slot.at, windowMs, nowMs, forced);
+    const stale = forced || freshnessLabel(slot.at, windowMs, nowMs).state === 'stale';
+    return { line, staleClass: stale ? ' is-stale-field' : '' };
   }
 
   function sessionRow(slot, now, stopAt) {
@@ -628,10 +997,11 @@
     const resetLine = usageResetLine(slot, { weekly: false });
     const v = pct(slot.percent);
     const threshold = Number.isFinite(stopAt) ? stopAt : 80;
+    const meta = meterSourceLine(slot, { windowKey: 'claudeSession' }, now);
     return h(
       'div',
       {
-        className: usageRowClass('usage-row usage-session', tone, resumed),
+        className: usageRowClass('usage-row usage-session', tone, resumed) + meta.staleClass,
         'data-usage-row': '1',
         'data-session-row': '1',
         'data-usage-percent': String(slot.percent),
@@ -675,20 +1045,34 @@
           ? 'waiting for a new reading'
           : resetLine + ' · waiting for a new reading',
       ),
+      meta.line,
     );
   }
 
+  /** Render usage meters only when at least one primary or extra AI meter has data. */
   function usageBlock(usage) {
     if (!usage || typeof usage !== 'object') {
       return null;
     }
     const now = Date.now();
+    const allStale = autoFillStopped(now);
     const stopAt = Number.isFinite(usage.stopAt) ? usage.stopAt : 80;
-    const grok = usageMeter('Grok Bot', 'weekly', usage.grokBot, stopAt);
-    const claude = usageMeter('Claude', 'weekly', usage.claude, stopAt);
+    const weekly = (windowKey) => ({ weekly: true, now, windowKey, allStale });
+    const grok = usageMeter('Grok Bot', 'weekly', usage.grokBot, stopAt, weekly('grokBot'));
+    const claude = usageMeter('Claude', 'weekly', usage.claude, stopAt, weekly('claude'));
     const session = sessionRow(usage.claudeSession, now, stopAt);
-    const muse = usageMeter('Muse', 'weekly', usage.muse, stopAt);
-    if (!grok && !claude && !session && !muse) {
+    // The reviewer meter keeps its weekly bar; with no reading at all it shows "no data".
+    const museSlot = usage.muse;
+    const muse =
+      museSlot && museSlot.state === 'nodata' && !Number.isFinite(museSlot.percent)
+        ? aiMeterRow('Muse', museSlot, now, allStale)
+        : usageMeter('Muse', 'weekly', museSlot, stopAt, weekly('muse'));
+    const extra = [
+      aiMeterRow('Copilot', usage.copilot, now, allStale),
+      aiMeterRow('Gemini', usage.gemini, now, allStale),
+      aiMeterRow('ChatGPT', usage.chatgpt, now, allStale),
+    ];
+    if (!grok && !claude && !session && !muse && extra.every((row) => !row)) {
       return null;
     }
     return h(
@@ -699,6 +1083,7 @@
       claude,
       session,
       muse,
+      ...extra,
       h(
         'p',
         { className: 'usage-note' },
@@ -706,11 +1091,11 @@
           pct(stopAt) +
           '% and red at a 100% cap until its reset. Dev work stops around ' +
           pct(stopAt) +
-          '% Grok Bot weekly usage. Claude weekly can go to 100%.',
+          '% Grok Bot weekly usage. Claude weekly can go to 100%. ' +
+          'Copilot, Gemini and ChatGPT show a reading, a cap or no data and never turn amber or red.',
       ),
     );
   }
-
   function archiveSection(items) {
     if (!items.length) {
       return null;
@@ -738,7 +1123,28 @@
       local: lsGet('local-' + (data.stamp || ''), {}),
     };
     const name = data.name || '';
-    const bots = data.bots || [];
+    // Only strings reach the cards (odd data in the file can't blank the app); at most 50, text capped
+    const str = (v, max = 300) => (typeof v === 'string' ? v.slice(0, max) : '');
+    // Bots are cleaned like projects: only strings and numbers of the expected kind reach the page.
+    const cleanItem = (i) => ({
+      since: str(i && i.since, 40),
+      text: str(i && i.text, 160),
+      source: str(i && i.source, 80),
+    });
+    const cleanBot = (b) =>
+      b && typeof b === 'object'
+        ? {
+            ...b,
+            name: str(b.name, 60),
+            last: str(b.last, 300),
+            lastAt: str(b.lastAt, 40),
+            lastSource: str(b.lastSource, 120),
+            lastOrigin: str(b.lastOrigin, 20),
+            open: Array.isArray(b.open) ? b.open.slice(0, 5).map(cleanItem) : [],
+            openCount: Number.isFinite(b.openCount) ? b.openCount : undefined,
+          }
+        : {};
+    const bots = (Array.isArray(data.bots) ? data.bots : []).map(cleanBot);
     const transcript = h(
       'div',
       { className: 'speech' },
@@ -772,8 +1178,6 @@
         ? 'None are paused or blocked.'
         : `${flagged} ${flagged === 1 ? 'is' : 'are'} paused or blocked.`;
     const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
-    // Review S1: only strings reach the cards (odd data in the file can't blank the app); at most 50, text capped
-    const str = (v, max = 300) => (typeof v === 'string' ? v.slice(0, max) : '');
     const cleanProject = (p) => ({
       name: str(p.name, 120),
       percent: p.percent,
@@ -783,6 +1187,20 @@
       owner: str(p.owner, 60),
       updated: str(p.updated, 60),
       updatedAt: str(p.updatedAt, 40),
+      lastActivity:
+        p.lastActivity && typeof p.lastActivity === 'object'
+          ? {
+              at: str(p.lastActivity.at, 40),
+              text: str(p.lastActivity.text, 180),
+              source: str(p.lastActivity.source, 80),
+            }
+          : null,
+      commitsLast7d: Number.isFinite(p.commitsLast7d) ? p.commitsLast7d : undefined,
+      autoClosed: p.autoClosed === true,
+      closedReason: str(p.closedReason, 200),
+      zombie: p.zombie === true,
+      zombieSince: str(p.zombieSince, 40),
+      fromGit: p.fromGit === true,
     });
     const pickProjects = (list) =>
       Array.isArray(list)
@@ -898,6 +1316,7 @@
         later = decisions().filter((d) => d.state === 'later');
       const sel = bots.find((b) => b.name === st.selected) || bots[0] || {};
       const c = data.computer;
+      const beat = heartbeatView(data.generated, Date.now());
       body.replaceChildren(
         ...[
           h(
@@ -918,6 +1337,9 @@
                 'Updated ' + (data.updated || '?'),
               ),
               h('div', {}, `${o.length} waiting · ${flagged} flagged`),
+              beat.stale
+                ? h('div', { className: 'autofill-stopped', role: 'status' }, beat.text)
+                : null,
               h(
                 'div',
                 { className: 'tools' },
@@ -967,6 +1389,7 @@
                     `Selected: ${sel.name}. ${sel.limits || ''}`,
                   )
                 : null,
+              sel.name ? botAutoFill(sel, Date.now(), autoFillStopped(Date.now())) : null,
               c
                 ? h(
                     'div',
@@ -1070,6 +1493,7 @@
                 ? projects.map((p) => projectCard(p))
                 : h('div', { className: 'empty' }, 'No projects listed yet.'),
               archiveSection(archived),
+              accuracyTable(data.generated, Date.now(), autoFillStopped(Date.now())),
             ),
           ),
           h(
