@@ -2,12 +2,13 @@
 /** Offline cache for the Tide Notes shell. data.enc.json is fetched
  *  network-first and stored separately, still encrypted.
  */
-const V = 'shell-v8';
+const V = 'shell-v9';
 const SHELL = [
   './',
   'index.html',
   'app.css',
   'app.js',
+  'meters.js',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',

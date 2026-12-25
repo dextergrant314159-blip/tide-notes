@@ -1018,3 +1018,78 @@ body {
 .accuracy {
   overflow-x: auto;
 }
+
+/* ---- Seven-meter layout: Claude Session and Claude Weekly share one row ---- */
+
+.meter-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 6px;
+}
+
+.meter-pair .usage-row {
+  grid-template-columns: 58px minmax(30px, 1fr) 38px;
+  column-gap: 6px;
+  margin: 6px 0;
+}
+
+.meter-pair .usage-row.is-warn,
+.meter-pair .usage-row.is-capped {
+  margin: 4px -4px;
+  padding: 4px;
+}
+
+.meter-pair .usage-name {
+  font-size: 12px;
+}
+
+.meter-meta {
+  white-space: normal;
+  overflow: visible;
+}
+
+.meter-reset-tag {
+  color: #7cf3ff;
+  font-weight: 700;
+}
+
+.refresh-status {
+  display: block;
+  font-size: 11px;
+  color: #ffb4b4;
+}
+
+.refresh-status:empty {
+  display: none;
+}
+
+/* Paired Claude meters: name and kind on one line, then the bar, then the details. */
+.meter-pair .usage-row {
+  grid-template-columns: minmax(0, 1fr) 38px;
+  grid-template-rows: auto auto auto;
+  row-gap: 3px;
+}
+
+.meter-pair .usage-label {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.meter-pair .usage-bar {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.meter-pair .usage-pct {
+  grid-column: 2;
+  grid-row: 2;
+  text-align: right;
+}
+
+.meter-pair .usage-at {
+  grid-column: 1 / -1;
+  grid-row: 3;
+}

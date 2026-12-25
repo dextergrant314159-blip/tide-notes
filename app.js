@@ -1049,53 +1049,179 @@
     );
   }
 
-  /** Render usage meters only when at least one primary or extra AI meter has data. */
+  // Re-checks the meters once a minute so a reset time that passes while the page is open
+  // flips the meter to Reset without a fetch.
+  let meterClockTimer = 0;
+  function startMeterClock(data) {
+    if (meterClockTimer) {
+      clearInterval(meterClockTimer);
+    }
+    meterClockTimer = setInterval(() => {
+      const section = root.querySelector('section.usage');
+      if (!section || current !== data) {
+        clearInterval(meterClockTimer);
+        meterClockTimer = 0;
+        return;
+      }
+      section.replaceWith(usageBlock(data.usage));
+    }, 60000);
+  }
+
+  // ---- Meter display (rules live in meters.js, shared with the command-line tools) ----------
+
+  /** Pacific stamp for meter lines, e.g. "Dec 24, 7:23 PM PT". */
+  function meterStampText(ms) {
+    if (!Number.isFinite(ms)) {
+      return '';
+    }
+    return (
+      new Date(ms).toLocaleString('en-US', {
+        timeZone: 'America/Los_Angeles',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }) + ' PT'
+    );
+  }
+
+  /** The small line under a meter: last update and next reset, both in Pacific time. */
+  function meterMetaText(view) {
+    const parts = [];
+    if (view.state === 'nodata') {
+      return 'no data yet';
+    }
+    parts.push(
+      Number.isFinite(view.updatedMs)
+        ? 'updated ' + meterStampText(view.updatedMs)
+        : 'update time unknown',
+    );
+    if (Number.isFinite(view.nextResetMs)) {
+      parts.push(
+        (view.state === 'reset' ? 'next reset ' : 'resets ') + meterStampText(view.nextResetMs),
+      );
+    } else {
+      parts.push('reset time unknown');
+    }
+    return parts.join(' · ');
+  }
+
+  /**
+   * One meter row for any of the seven slots. Colored when the reading is current or the window
+   * has auto-reset; grey when there is no data or the reading cannot be trusted.
+   */
+  function meterRow(def, slot, stopAt, nowMs, compact) {
+    const view = TideMeters.meterView(def.key, slot, nowMs);
+    const shown = view.percent == null ? 0 : pct(view.percent);
+    const tone =
+      view.state === 'reading'
+        ? usageMeterTone(
+            {
+              percent: view.percent,
+              resetsAt: Number.isFinite(view.nextResetMs)
+                ? new Date(view.nextResetMs).toISOString()
+                : '',
+            },
+            nowMs,
+            stopAt,
+          )
+        : 'ok';
+    const kindText = view.state === 'reset' ? 'Reset' : def.kind;
+    const meta = meterMetaText(view);
+    const grey = view.tone === 'grey';
+    return h(
+      'div',
+      {
+        className:
+          'usage-row meter-row' +
+          (compact ? ' meter-compact' : '') +
+          (tone === 'warn' ? ' is-warn' : '') +
+          (tone === 'capped' ? ' is-capped' : '') +
+          (view.state === 'reset' ? ' is-reset' : '') +
+          (grey ? ' is-stale-field is-grey-meter' : ''),
+        'data-meter': def.key,
+        'data-meter-state': view.state,
+        'data-meter-tone': view.tone,
+      },
+      h(
+        'span',
+        { className: 'usage-label' },
+        h(
+          'span',
+          { className: 'usage-name' },
+          def.key === 'claudeSession' || def.key === 'claude' ? 'Claude' : def.label,
+        ),
+        h(
+          'span',
+          { className: 'usage-kind' + (view.state === 'reset' ? ' meter-reset-tag' : '') },
+          kindText,
+        ),
+      ),
+      h(
+        'div',
+        {
+          className: 'usage-bar',
+          role: 'progressbar',
+          'aria-valuemin': '0',
+          'aria-valuemax': '100',
+          'aria-valuenow': String(shown),
+          'aria-label':
+            def.label +
+            ' usage ' +
+            (view.percent == null ? 'unknown' : shown + ' percent') +
+            '. ' +
+            meta,
+        },
+        h('div', {
+          className:
+            'fill usage-fill' +
+            (tone === 'warn' ? ' is-warn' : '') +
+            (tone === 'capped' ? ' is-capped' : ''),
+          'aria-hidden': 'true',
+          style: { width: (view.percent == null ? 0 : shown) + '%' },
+        }),
+      ),
+      h('span', { className: 'usage-pct' }, view.percent == null ? '–' : shown + '%'),
+      h('span', { className: 'usage-at meter-meta' }, meta),
+    );
+  }
+
+  /** All seven meters: Grok Bot, the Claude pair on one row, Muse, ChatGPT, Gemini, Copilot. */
   function usageBlock(usage) {
-    if (!usage || typeof usage !== 'object') {
-      return null;
-    }
+    const slots = usage && typeof usage === 'object' ? usage : {};
     const now = Date.now();
-    const allStale = autoFillStopped(now);
-    const stopAt = Number.isFinite(usage.stopAt) ? usage.stopAt : 80;
-    const weekly = (windowKey) => ({ weekly: true, now, windowKey, allStale });
-    const grok = usageMeter('Grok Bot', 'weekly', usage.grokBot, stopAt, weekly('grokBot'));
-    const claude = usageMeter('Claude', 'weekly', usage.claude, stopAt, weekly('claude'));
-    const session = sessionRow(usage.claudeSession, now, stopAt);
-    // The reviewer meter keeps its weekly bar; with no reading at all it shows "no data".
-    const museSlot = usage.muse;
-    const muse =
-      museSlot && museSlot.state === 'nodata' && !Number.isFinite(museSlot.percent)
-        ? aiMeterRow('Muse', museSlot, now, allStale)
-        : usageMeter('Muse', 'weekly', museSlot, stopAt, weekly('muse'));
-    const extra = [
-      aiMeterRow('Copilot', usage.copilot, now, allStale),
-      aiMeterRow('Gemini', usage.gemini, now, allStale),
-      aiMeterRow('ChatGPT', usage.chatgpt, now, allStale),
-    ];
-    if (!grok && !claude && !session && !muse && extra.every((row) => !row)) {
-      return null;
-    }
+    const stopAt = Number.isFinite(slots.stopAt) ? slots.stopAt : 80;
+    const byKey = {};
+    TideMeters.METERS.forEach((def) => {
+      byKey[def.key] = def;
+    });
+    const pair = h(
+      'div',
+      { className: 'meter-pair', 'aria-label': 'Claude session and weekly' },
+      meterRow(byKey.claudeSession, slots.claudeSession, stopAt, now, true),
+      meterRow(byKey.claude, slots.claude, stopAt, now, true),
+    );
     return h(
       'section',
-      { className: 'usage', 'aria-label': 'Usage' },
+      { className: 'usage', 'aria-label': 'Usage', 'data-stop-at': String(stopAt) },
       h('h2', {}, 'USAGE'),
-      grok,
-      claude,
-      session,
-      muse,
-      ...extra,
+      meterRow(byKey.grokBot, slots.grokBot, stopAt, now, false),
+      pair,
+      meterRow(byKey.muse, slots.muse, stopAt, now, false),
+      meterRow(byKey.chatgpt, slots.chatgpt, stopAt, now, false),
+      meterRow(byKey.gemini, slots.gemini, stopAt, now, false),
+      meterRow(byKey.copilot, slots.copilot, stopAt, now, false),
       h(
         'p',
         { className: 'usage-note' },
-        'A meter turns amber above ' +
+        'Colored means current, or reset to 0% after a known reset time. Grey means no data yet ' +
+          'or a reading too old to trust. A meter turns amber above ' +
           pct(stopAt) +
-          '% and red at a 100% cap until its reset. Dev work stops around ' +
-          pct(stopAt) +
-          '% Grok Bot weekly usage. Claude weekly can go to 100%. ' +
-          'Copilot, Gemini and ChatGPT show a reading, a cap or no data and never turn amber or red.',
+          '% and red at a 100% cap until its reset.',
       ),
     );
   }
+
   function archiveSection(items) {
     if (!items.length) {
       return null;
@@ -1343,7 +1469,12 @@
               h(
                 'div',
                 { className: 'tools' },
-                h('button', { type: 'button', onclick: refresh }, 'Refresh'),
+                h(
+                  'button',
+                  { type: 'button', className: 'refresh-btn', onclick: refresh },
+                  'Refresh',
+                ),
+                h('span', { className: 'refresh-status', role: 'status' }),
                 h('button', { type: 'button', onclick: lock }, 'Lock'),
               ),
             ),
@@ -1533,6 +1664,7 @@
         ].filter(Boolean),
       );
       startUsageCountdown();
+      startMeterClock(data);
     }
     draw();
     hud.replaceChildren(
@@ -1601,9 +1733,89 @@
       showLock(env, 'The data was re-keyed. Enter the passphrase again.');
     }
   }
-  function refresh() {
-    current = null;
-    load();
+  /**
+   * Refresh button: force a network fetch of the encrypted data (cache-busting query plus
+   * no-store), decrypt and redraw every meter and card, and show progress or the error on the
+   * button itself.
+   */
+  async function refresh(event) {
+    let button = event && event.currentTarget;
+    // render() rebuilds the button, so always address the one currently on the page.
+    const liveButton = () => {
+      const found = root.querySelector('.refresh-btn');
+      return found || button;
+    };
+    const say = (text) => {
+      const target = liveButton();
+      if (target) {
+        target.textContent = text;
+      }
+    };
+    if (button && button.disabled) {
+      return;
+    }
+    if (button) {
+      button.disabled = true;
+    }
+    say('Refreshing…');
+    try {
+      const env = await fetchFreshEnv();
+      const key = sessionKey || (keyBlocked ? null : await getKey());
+      if (!key) {
+        showLock(env);
+        return;
+      }
+      const data = await decrypt(key, env);
+      sessionKey = key;
+      current = null;
+      render(data, env);
+      say('Updated ' + meterClock(Date.now()));
+    } catch (err) {
+      say('Refresh failed');
+      const status = root.querySelector('.refresh-status');
+      if (status) {
+        status.textContent =
+          'Could not refresh: ' + (err && err.message ? err.message : 'network error');
+      }
+    } finally {
+      button = liveButton();
+      if (button) {
+        button.disabled = false;
+        setTimeout(() => {
+          if (button.isConnected && !button.disabled) {
+            button.textContent = 'Refresh';
+          }
+        }, 4000);
+      }
+    }
+  }
+
+  /** Clock time in Pacific, e.g. "7:52 PM". */
+  function meterClock(ms) {
+    return new Date(ms).toLocaleString('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+
+  /** Fetch data.enc.json from the network, bypassing every cache. */
+  async function fetchFreshEnv() {
+    const r = await fetch(
+      DATA_URL + '?refresh=' + Date.now() + '-' + Math.random().toString(36).slice(2),
+      {
+        cache: 'no-store',
+      },
+    );
+    if (!r.ok) throw new Error('fetch ' + r.status);
+    const env = await r.json();
+    if (
+      env.v !== 1 ||
+      env.kdf !== 'PBKDF2-SHA256' ||
+      !(Number.isInteger(env.iter) && env.iter >= 310000 && env.iter <= 5000000)
+    )
+      throw new Error('bad format');
+    return env;
   }
 
   document.addEventListener('visibilitychange', () => {
