@@ -543,13 +543,13 @@
             'div',
             { className: 'proj-status waiting' },
             h('b', {}, 'Waiting on: '),
-            p.waiting_on || p.status || 'not stated',
+            stripZone(p.waiting_on || p.status || 'not stated'),
           )
         : h(
             'div',
             { className: 'proj-status ' + state },
             h('b', {}, statusVerb(state)),
-            p.status || '',
+            stripZone(p.status || ''),
           );
     const chips = [h('span', { className: 'chip ' + state }, STATES[state])];
     if (p.autoClosed) {
@@ -562,7 +562,7 @@
     }
     const activity = p.lastActivity
       ? [
-          h('div', { className: 'proj-activity' }, p.lastActivity.text),
+          h('div', { className: 'proj-activity' }, stripZone(p.lastActivity.text)),
           srcAge(
             p.lastActivity.source,
             p.lastActivity.at,
@@ -609,11 +609,11 @@
         'div',
         { className: 'proj-meta' },
         h('span', {}, estimate),
-        h('span', {}, [p.owner, p.updated].filter(Boolean).join(' · ')),
+        h('span', {}, stripZone([p.owner, p.updated].filter(Boolean).join(' · '))),
       ),
       line,
       state === 'waiting' && p.status && p.waiting_on
-        ? h('div', { className: 'proj-note' }, p.status)
+        ? h('div', { className: 'proj-note' }, stripZone(p.status))
         : null,
       p.autoClosed
         ? h('div', { className: 'proj-note' }, 'Closed automatically: ' + p.closedReason)
@@ -1069,46 +1069,71 @@
 
   // ---- Meter display (rules live in meters.js, shared with the command-line tools) ----------
 
-  /** Pacific stamp for meter lines, e.g. "Dec 24, 7:23 PM PT". */
+  /** Pacific stamp for meter lines, e.g. "Dec 24, 7:23 PM". No zone suffix (John's layout rule). */
   function meterStampText(ms) {
     if (!Number.isFinite(ms)) {
       return '';
     }
-    return (
-      new Date(ms).toLocaleString('en-US', {
-        timeZone: 'America/Los_Angeles',
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      }) + ' PT'
-    );
+    return new Date(ms).toLocaleString('en-US', {
+      timeZone: 'America/Los_Angeles',
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
   }
 
-  /** The small line under a meter: last update and next reset, both in Pacific time. */
-  function meterMetaText(view) {
-    const parts = [];
-    if (view.state === 'nodata') {
-      return 'no data yet';
-    }
-    parts.push(
-      Number.isFinite(view.updatedMs)
-        ? 'updated ' + meterStampText(view.updatedMs)
-        : 'update time unknown',
-    );
-    if (Number.isFinite(view.nextResetMs)) {
-      parts.push(
-        (view.state === 'reset' ? 'next reset ' : 'resets ') + meterStampText(view.nextResetMs),
-      );
-    } else {
-      parts.push('reset time unknown');
-    }
-    return parts.join(' · ');
+  /** Drop a " PT" zone suffix from stored text such as project status lines. */
+  function stripZone(text) {
+    return typeof text === 'string' ? text.replace(/(\d\s?[AP]M)\s+PT\b/g, '$1') : text;
   }
+
+  /** Compact time left until `untilMs`, e.g. "3d 7h", "1h 12m", "9m". */
+  function leftText(untilMs, nowMs) {
+    if (!Number.isFinite(untilMs)) {
+      return '';
+    }
+    const totalMin = Math.max(0, Math.floor((untilMs - nowMs) / 60000));
+    const days = Math.floor(totalMin / 1440);
+    const hours = Math.floor((totalMin % 1440) / 60);
+    const minutes = totalMin % 60;
+    if (days > 0) {
+      return days + 'd ' + hours + 'h';
+    }
+    if (hours > 0) {
+      return hours + 'h ' + minutes + 'm';
+    }
+    return minutes + 'm';
+  }
+
+  /** Age of a reading, e.g. "2d ago", "7h ago", "12m ago". */
+  function agoText(updatedMs, nowMs) {
+    if (!Number.isFinite(updatedMs)) {
+      return '';
+    }
+    const min = Math.max(0, Math.floor((nowMs - updatedMs) / 60000));
+    if (min >= 1440) {
+      return Math.floor(min / 1440) + 'd ago';
+    }
+    if (min >= 60) {
+      return Math.floor(min / 60) + 'h ago';
+    }
+    return min + 'm ago';
+  }
+
+  const METER_NAMES = {
+    claudeSession: 'Claude',
+    claude: 'Claude',
+    muse: 'Kaida',
+  };
+  const KIND_LABELS = { weekly: 'Weekly', session: 'Session', daily: 'Daily', monthly: 'Monthly' };
 
   /**
-   * One meter row for any of the seven slots. Colored when the reading is current or the window
-   * has auto-reset; grey when there is no data or the reading cannot be trusted.
+   * One meter card. Layout: name and percent on top; the kind label (WEEKLY / SESSION) with the
+   * time left under it; the bar; the reset time on its own line; the updated line last.
+   * Colored when the reading is current or the window auto-reset; grey when stale or no data.
+   * Yellow outline past the stop line (80%), red outline at 100%.
    */
   function meterRow(def, slot, stopAt, nowMs, compact) {
     const view = TideMeters.meterView(def.key, slot, nowMs);
@@ -1120,73 +1145,163 @@
               percent: view.percent,
               resetsAt: Number.isFinite(view.nextResetMs)
                 ? new Date(view.nextResetMs).toISOString()
-                : '',
+                : new Date(nowMs + 1).toISOString(),
             },
             nowMs,
             stopAt,
           )
         : 'ok';
-    const kindText = view.state === 'reset' ? 'Reset' : def.kind;
-    const meta = meterMetaText(view);
     const grey = view.tone === 'grey';
+    const name = METER_NAMES[def.key] || def.label;
+    const kind = view.state === 'reset' ? 'Reset' : KIND_LABELS[def.kind] || def.kind;
+    const left = Number.isFinite(view.nextResetMs) ? leftText(view.nextResetMs, nowMs) : '';
+    let resetLine;
+    if (view.state === 'nodata') {
+      resetLine = 'No reading posted yet';
+    } else if (Number.isFinite(view.nextResetMs)) {
+      resetLine =
+        (view.state === 'reset' ? 'Next reset ' : 'Resets ') + meterStampText(view.nextResetMs);
+    } else if (def.kind === 'session' && view.state === 'reset') {
+      resetLine = 'No active session';
+    } else {
+      resetLine = 'Reset time unknown';
+    }
+    let updatedLine = '';
+    if (view.state !== 'nodata') {
+      updatedLine = Number.isFinite(view.updatedMs)
+        ? 'Updated ' + meterStampText(view.updatedMs) + ' · ' + agoText(view.updatedMs, nowMs)
+        : 'Update time unknown';
+      if (view.stale) {
+        updatedLine += ' · stale';
+      }
+    }
+    const outline = tone === 'capped' ? ' is-capped' : tone === 'warn' ? ' is-warn' : '';
     return h(
       'div',
       {
         className:
-          'usage-row meter-row' +
+          'meter' +
           (compact ? ' meter-compact' : '') +
-          (tone === 'warn' ? ' is-warn' : '') +
-          (tone === 'capped' ? ' is-capped' : '') +
+          outline +
           (view.state === 'reset' ? ' is-reset' : '') +
-          (grey ? ' is-stale-field is-grey-meter' : ''),
+          (grey ? ' is-grey-meter' : ''),
         'data-meter': def.key,
         'data-meter-state': view.state,
         'data-meter-tone': view.tone,
       },
       h(
-        'span',
-        { className: 'usage-label' },
+        'div',
+        { className: 'meter-top' },
         h(
-          'span',
-          { className: 'usage-name' },
-          def.key === 'claudeSession' || def.key === 'claude' ? 'Claude' : def.label,
+          'div',
+          { className: 'meter-id' },
+          h('span', { className: 'meter-name' }, name),
+          h('span', { className: 'meter-kind' }, kind),
+          left
+            ? h(
+                'span',
+                { className: 'meter-left', 'data-resets-at': String(view.nextResetMs) },
+                left + ' left',
+              )
+            : null,
         ),
-        h(
-          'span',
-          { className: 'usage-kind' + (view.state === 'reset' ? ' meter-reset-tag' : '') },
-          kindText,
-        ),
+        h('span', { className: 'meter-pct' }, view.percent == null ? '\u2013' : shown + '%'),
       ),
       h(
         'div',
         {
-          className: 'usage-bar',
+          className: 'meter-bar',
           role: 'progressbar',
           'aria-valuemin': '0',
           'aria-valuemax': '100',
           'aria-valuenow': String(shown),
           'aria-label':
-            def.label +
-            ' usage ' +
-            (view.percent == null ? 'unknown' : shown + ' percent') +
-            '. ' +
-            meta,
+            def.label + ' usage ' + (view.percent == null ? 'unknown' : shown + ' percent'),
         },
         h('div', {
-          className:
-            'fill usage-fill' +
-            (tone === 'warn' ? ' is-warn' : '') +
-            (tone === 'capped' ? ' is-capped' : ''),
+          className: 'meter-fill' + outline,
           'aria-hidden': 'true',
           style: { width: (view.percent == null ? 0 : shown) + '%' },
         }),
       ),
-      h('span', { className: 'usage-pct' }, view.percent == null ? '–' : shown + '%'),
-      h('span', { className: 'usage-at meter-meta' }, meta),
+      h('div', { className: 'meter-reset' }, resetLine),
+      updatedLine ? h('div', { className: 'meter-updated' }, updatedLine) : null,
     );
   }
 
-  /** All seven meters: Grok Bot, the Claude pair on one row, Muse, ChatGPT, Gemini, Copilot. */
+  /**
+   * Free-tier reference for the free tools the team uses. Static facts from official pages,
+   * checked Dec 27, 2026. "Not published" means the vendor gives no number.
+   */
+  const FREE_TIER = [
+    {
+      tool: 'ChatGPT Free',
+      models:
+        'GPT-6 Luna, GPT-6.1 Terra, GPT-5 Thinking Mini (pricing page). The Help Center FAQ still says GPT-5.6 Luna.',
+      limits:
+        'Everyday text chats unlimited, subject to abuse safeguards. Uploads, data analysis and image creation are limited; no numbers published.',
+      reset: 'ChatGPT shows the reset time when a tool limit is hit.',
+      source: 'https://chatgpt.com/pricing',
+    },
+    {
+      tool: 'Gemini app (no AI plan)',
+      models: 'Auto: mostly Flash-Lite; prompts needing deeper reasoning may go to Flash or Pro.',
+      limits: 'Compute-based "standard limits"; no number published.',
+      reset: 'Refreshes every 5 hours until the weekly limit is reached.',
+      source: 'https://support.google.com/gemini/answer/16275805',
+    },
+    {
+      tool: 'Gemini API free tier',
+      models: 'Free-of-charge models include Gemini 4 Hydrogen, used by the scripted reviews.',
+      limits: 'Per-model requests per minute and per day; see the rate-limits page.',
+      reset: 'Daily request limits reset at midnight Pacific.',
+      source: 'https://ai.google.dev/gemini-api/docs/rate-limits',
+    },
+    {
+      tool: 'GitHub Copilot Free',
+      models: 'Auto model selection only.',
+      limits:
+        '2,000 completions a month, plus an AI-credit allowance for chat and agents; credit amount not published.',
+      reset: 'Monthly. The reset day and time are not stated on the plans page.',
+      source: 'https://docs.github.com/en/copilot/get-started/plans',
+    },
+    {
+      tool: 'Kaida (Muse)',
+      models: 'Muse.',
+      limits: 'No published limit found.',
+      reset: "Weekly, Sundays 4:58 AM (from Kaida's usage lines).",
+      source: '',
+    },
+  ];
+
+  /** Free-tier model info section, collapsed by default to keep the phone view short. */
+  function freeTierSection() {
+    return h(
+      'details',
+      { className: 'freetier', 'aria-label': 'Free-tier model info' },
+      h(
+        'summary',
+        {},
+        'FREE-TIER MODELS ',
+        h('span', { className: 'count' }, 'checked Dec 27, 2026'),
+      ),
+      ...FREE_TIER.map((row) =>
+        h(
+          'article',
+          { className: 'ft-row' },
+          h('h3', {}, row.tool),
+          h('div', { className: 'ft-line' }, h('b', {}, 'Models: '), row.models),
+          h('div', { className: 'ft-line' }, h('b', {}, 'Limits: '), row.limits),
+          h('div', { className: 'ft-line' }, h('b', {}, 'Resets: '), row.reset),
+          row.source
+            ? h('div', { className: 'ft-src' }, row.source.replace(/^https:\/\//, ''))
+            : null,
+        ),
+      ),
+    );
+  }
+
+  /** All meters: Grok Bot, the Claude pair on one row, Kaida, ChatGPT, Gemini, Copilot, then free-tier info. */
   function usageBlock(usage) {
     const slots = usage && typeof usage === 'object' ? usage : {};
     const now = Date.now();
@@ -1214,11 +1329,11 @@
       h(
         'p',
         { className: 'usage-note' },
-        'Colored means current, or reset to 0% after a known reset time. Grey means no data yet ' +
-          'or a reading too old to trust. A meter turns amber above ' +
+        'Colored means current. Grey means stale or no data. Yellow outline past ' +
           pct(stopAt) +
-          '% and red at a 100% cap until its reset.',
+          '%, red at 100%.',
       ),
+      freeTierSection(),
     );
   }
 
@@ -1317,7 +1432,7 @@
         p.lastActivity && typeof p.lastActivity === 'object'
           ? {
               at: str(p.lastActivity.at, 40),
-              text: str(p.lastActivity.text, 180),
+              text: str(stripZone(p.lastActivity.text), 180),
               source: str(p.lastActivity.source, 80),
             }
           : null,
@@ -1452,7 +1567,7 @@
               'div',
               {},
               h('div', { className: 'brand' }, data.brand || ''),
-              h('div', { className: 'sub' }, 'SYSTEMS ONLINE'),
+              h('div', { className: 'sub' }, 'Tide Notes'),
             ),
             h(
               'div',
@@ -1510,7 +1625,7 @@
                     ),
                   ),
                   h('div', { className: 'bot-role' }, `${b.role} · owner ${b.owner}`),
-                  h('div', { className: 'bot-last' }, b.last),
+                  h('div', { className: 'bot-last' }, stripZone(b.last)),
                 ),
               ),
               sel.name
@@ -1541,7 +1656,7 @@
                         ),
                       ),
                     ),
-                    h('div', { className: 'detail' }, c.detail || ''),
+                    h('div', { className: 'detail' }, stripZone(c.detail || '')),
                   )
                 : null,
             ),
@@ -1570,7 +1685,7 @@
                   { className: 'item' },
                   h('div', { className: 'from' }, `${d.from} · ${d.since}`),
                   h('h3', {}, d.title),
-                  h('div', { className: 'detail' }, d.detail),
+                  h('div', { className: 'detail' }, stripZone(d.detail)),
                   h(
                     'div',
                     { className: 'actions' },

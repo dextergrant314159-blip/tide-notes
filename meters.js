@@ -295,10 +295,12 @@
 
   /**
    * What one meter shows now, with the one color rule for all seven meters:
-   * - colored: a reading inside its active window, or a window that has auto-reset since
-   *   (shown as 0% and labeled "Reset"), or a reading with no known reset that is still young;
-   * - grey: never reported, no readable percent, no update time, or no known reset and older
-   *   than the meter's fallback window.
+   * - colored: a reading posted inside its active window and no older than the meter's stale
+   *   window, or a window that has auto-reset since (shown as 0% and labeled "Reset");
+   * - grey: never reported, no readable percent, no update time, a reading older than the
+   *   meter's stale window, or no known reset and older than the meter's fallback window.
+   * A Claude Session window never rolls forward on its own: once its end has passed the meter
+   * shows 0% "Reset" with no next reset until the next reading starts a new window.
    * A stored reset that the publish step rolled forward is handled by comparing the update time
    * with the start of the current window, so an old reading is never shown as current.
    * @param {string} key Slot key.
@@ -306,7 +308,7 @@
    * @param {number} nowMs Current time.
    * @returns {{ key, label, kind, tone: 'colored'|'grey', state: 'reading'|'reset'|'nodata'|'unknown',
    *   percent: number|null, capped: boolean, updatedMs: number, nextResetMs: number,
-   *   resetKnown: boolean }}
+   *   resetKnown: boolean, stale: boolean }}
    */
   function meterView(key, slot, nowMs) {
     const def = meterDef(key);
@@ -321,6 +323,7 @@
       updatedMs: NaN,
       nextResetMs: NaN,
       resetKnown: false,
+      stale: false,
     };
     if (!slot || typeof slot !== 'object' || slot.state === 'nodata') {
       return view;
@@ -350,6 +353,10 @@
       }
       const fresh = nowMs - updatedMs <= def.fallbackMs;
       view.tone = fresh ? 'colored' : 'grey';
+      if (fresh && nowMs - updatedMs > staleAfterMs(def)) {
+        view.tone = 'grey';
+        view.stale = true;
+      }
       view.state = fresh ? 'reading' : 'unknown';
       view.percent = percent;
       view.capped = capped;
@@ -367,7 +374,31 @@
       if (missedReset) {
         return { ...view, tone: 'colored', state: 'reset', percent: 0 };
       }
-      return { ...view, tone: 'colored', state: 'reading', percent, capped };
+      return markStale(def, { ...view, tone: 'colored', state: 'reading', percent, capped }, nowMs);
+    }
+
+    // A session window ends at its stored end and does not start a new one by itself.
+    if (def.schedule.type === 'session') {
+      if (updatedMs >= storedReset) {
+        // Posted after the stored end without a new end: a new window began at that reading.
+        const end = updatedMs + def.schedule.hours * HOUR_MS;
+        if (end > nowMs) {
+          return markStale(
+            def,
+            { ...view, tone: 'colored', state: 'reading', percent, capped, nextResetMs: end },
+            nowMs,
+          );
+        }
+        return { ...view, tone: 'colored', state: 'reset', percent: 0, nextResetMs: NaN };
+      }
+      if (storedReset > nowMs) {
+        return markStale(
+          def,
+          { ...view, tone: 'colored', state: 'reading', percent, capped },
+          nowMs,
+        );
+      }
+      return { ...view, tone: 'colored', state: 'reset', percent: 0, nextResetMs: NaN };
     }
 
     // The stored reset has passed.
@@ -376,7 +407,11 @@
       // that holds the reading.
       const end = rollResetForward(key, storedReset, updatedMs);
       if (end > nowMs) {
-        return { ...view, tone: 'colored', state: 'reading', percent, capped, nextResetMs: end };
+        return markStale(
+          def,
+          { ...view, tone: 'colored', state: 'reading', percent, capped, nextResetMs: end },
+          nowMs,
+        );
       }
       return {
         ...view,
@@ -393,6 +428,22 @@
       percent: 0,
       nextResetMs: rollResetForward(key, storedReset, nowMs),
     };
+  }
+
+  /**
+   * How old a reading inside its window may be before it is shown grey as stale. Weekly meters
+   * (and Muse) allow 24 hours; the Claude session and the free daily/monthly tools allow 6 hours.
+   */
+  function staleAfterMs(def) {
+    return def.kind === 'weekly' ? 24 * HOUR_MS : 6 * HOUR_MS;
+  }
+
+  /** Grey out an in-window reading that is older than its meter's stale window. */
+  function markStale(def, view, nowMs) {
+    if (Number.isFinite(view.updatedMs) && nowMs - view.updatedMs > staleAfterMs(def)) {
+      return { ...view, tone: 'grey', stale: true };
+    }
+    return view;
   }
 
   /** The reset one window before `resetMs`, following the meter's own schedule. */
@@ -424,5 +475,6 @@
     resetsAtForPost,
     updatedStamp,
     meterView,
+    staleAfterMs,
   });
 })();
