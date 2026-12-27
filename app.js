@@ -529,29 +529,31 @@
     return label.state === 'unknown' ? 'stale (age unknown)' : label.text;
   };
 
-  function projectCard(p) {
+  /**
+   * Project card, three lines: name and state, one plain sentence, then age. Progress bars only
+   * for active work (waiting, blocked, processing) that has an estimate. Commit hashes, database
+   * numbers, log lines and review codes sit behind a "Details" tap.
+   */
+  function projectCard(p, owner) {
     const state = projState(p);
-    // Cards found only in git have no percent: the generator never invents one.
+    const group = projectGroup(p, owner);
     const hasPercent = Number.isFinite(p.percent);
     const v = hasPercent ? pct(p.percent) : 0;
     const stale = projectIsStale(p);
     const nowMs = Date.now();
     const allStale = autoFillStopped(nowMs);
-    const line =
+    const active = group === 'waiting' || group === 'blocked' || group === 'processing';
+    const showEstimate = active && hasPercent && v > 0;
+    const sentenceSource =
       state === 'waiting'
-        ? h(
-            'div',
-            { className: 'proj-status waiting' },
-            h('b', {}, 'Waiting on: '),
-            p.waiting_on || p.status || 'not stated',
-          )
-        : h(
-            'div',
-            { className: 'proj-status ' + state },
-            h('b', {}, statusVerb(state)),
-            p.status || '',
-          );
-    const chips = [h('span', { className: 'chip ' + state }, STATES[state])];
+        ? p.waiting_on || p.status || 'not stated'
+        : p.status || (p.lastActivity && p.lastActivity.text) || '';
+    const lead =
+      group === 'waiting' || group === 'blocked'
+        ? (group === 'waiting' ? 'Waiting on: ' : 'Blocked on: ')
+        : '';
+    const sentence = clipWords(stripZone(sentenceSource), 120);
+    const chips = [h('span', { className: 'chip ' + (group === 'blocked' ? 'is-blocked' : group) }, GROUP_LABELS[group])];
     if (p.autoClosed) {
       chips.push(h('span', { className: 'chip auto-closed' }, 'auto-closed'));
     }
@@ -560,33 +562,56 @@
     } else if (stale) {
       chips.push(h('span', { className: 'chip stale-tag' }, 'Stale'));
     }
-    const activity = p.lastActivity
-      ? [
-          h('div', { className: 'proj-activity' }, p.lastActivity.text),
-          srcAge(
-            p.lastActivity.source,
-            p.lastActivity.at,
-            TIDE_WINDOWS.projectActivity,
-            nowMs,
-            allStale,
-          ),
-        ]
-      : [];
-    const estimate = hasPercent
-      ? `~${v}% est.`
-      : Number.isFinite(p.commitsLast7d)
-        ? `${p.commitsLast7d} commits in 7 days`
-        : 'no percent';
+    const touched = touchedMs(p);
+    const age = touched ? agoText(touched, nowMs) : stripZone(p.updated || '');
+    const details = [];
+    if (showEstimate) {
+      details.push(h('div', { className: 'proj-note' }, '~' + v + '% estimated'));
+    }
+    if (p.status && stripZone(p.status) !== stripZone(sentenceSource)) {
+      details.push(
+        h('div', { className: 'proj-note' }, h('b', {}, statusVerb(state)), stripZone(p.status)),
+      );
+    }
+    if (sentenceSource && clipWords(stripZone(sentenceSource), 120) !== stripZone(sentenceSource).trim()) {
+      details.push(h('div', { className: 'proj-note' }, lead + stripZone(sentenceSource)));
+    }
+    if (p.autoClosed) {
+      details.push(h('div', { className: 'proj-note' }, 'Closed automatically: ' + p.closedReason));
+    }
+    if (p.lastActivity) {
+      details.push(h('div', { className: 'proj-activity' }, stripZone(p.lastActivity.text)));
+      details.push(
+        srcAge(p.lastActivity.source, p.lastActivity.at, TIDE_WINDOWS.projectActivity, nowMs, allStale),
+      );
+    }
+    if (p.owner) {
+      details.push(h('div', { className: 'proj-note' }, 'Owner: ' + p.owner));
+    }
     return h(
       'article',
-      { className: 'proj ' + state + (stale ? ' is-stale' : '') },
+      { className: 'proj ' + (group === 'blocked' ? 'is-blocked' : group) + (stale ? ' is-stale' : ''), 'data-proj-group': group },
       h(
         'div',
         { className: 'proj-head' },
         h('h3', { className: 'proj-name' }, p.name),
         h('div', { className: 'chips' }, ...chips),
       ),
-      hasPercent
+      sentence
+        ? h(
+            'div',
+            { className: 'proj-status ' + (group === 'blocked' ? 'is-blocked' : group) },
+            lead ? h('b', {}, lead) : null,
+            sentence,
+          )
+        : null,
+      h(
+        'div',
+        { className: 'proj-meta' },
+        h('span', {}, age || 'age unknown'),
+        showEstimate ? h('span', {}, '~' + v + '% est.') : null,
+      ),
+      showEstimate
         ? h(
             'div',
             {
@@ -595,7 +620,7 @@
               'aria-valuemin': '0',
               'aria-valuemax': '100',
               'aria-valuenow': String(v),
-              'aria-valuetext': `about ${v}% (estimate)`,
+              'aria-valuetext': 'about ' + v + '% (estimate)',
               'aria-label': p.name + ' estimated progress',
             },
             h('div', {
@@ -605,20 +630,14 @@
             }),
           )
         : null,
-      h(
-        'div',
-        { className: 'proj-meta' },
-        h('span', {}, estimate),
-        h('span', {}, [p.owner, p.updated].filter(Boolean).join(' · ')),
-      ),
-      line,
-      state === 'waiting' && p.status && p.waiting_on
-        ? h('div', { className: 'proj-note' }, p.status)
+      details.length
+        ? h(
+            'details',
+            { className: 'proj-details' },
+            h('summary', {}, 'Details'),
+            ...details,
+          )
         : null,
-      p.autoClosed
-        ? h('div', { className: 'proj-note' }, 'Closed automatically: ' + p.closedReason)
-        : null,
-      ...activity,
     );
   }
   function formatUsageAt(at) {
@@ -1069,50 +1088,240 @@
 
   // ---- Meter display (rules live in meters.js, shared with the command-line tools) ----------
 
-  /** Pacific stamp for meter lines, e.g. "Dec 24, 7:23 PM PT". */
+
+  // ---- Board rules (waiting on you, project groups, short card text) -------------------------
+
+  const escapeRe = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  /**
+   * True when a project's "waiting on" text names the owner as someone who must act.
+   * A parenthetical past approval, e.g. "Deploy (John approved)", does not count: the owner
+   * already acted. Without an owner name nothing can be attributed to the owner.
+   */
+  function waitsOnOwner(waitingOn, owner) {
+    const who = typeof owner === 'string' ? owner.trim() : '';
+    if (!who || typeof waitingOn !== 'string') {
+      return false;
+    }
+    const name = escapeRe(who);
+    const text = waitingOn.replace(
+      new RegExp(
+        '\\(\\s*' + name + "(?:'s)?\\s+(?:already\\s+)?(?:approved|ok(?:ed|'d)|said yes)[^)]*\\)",
+        'gi',
+      ),
+      ' ',
+    );
+    return new RegExp('\\b' + name + '\\b', 'i').test(text);
+  }
+
+  /**
+   * The one list behind every "waiting on you" count (header, Waiting on you card, spoken
+   * answers): open decisions, plus projects in the waiting state whose "waiting on" names the
+   * owner. Projects waiting on someone or something else are "blocked", never "waiting".
+   */
+  function waitingOnYouItems(openDecisions, projects, owner) {
+    const items = (Array.isArray(openDecisions) ? openDecisions : []).map((d) => ({
+      kind: 'decision',
+      decision: d,
+    }));
+    for (const p of Array.isArray(projects) ? projects : []) {
+      if (projState(p) === 'waiting' && waitsOnOwner(p.waiting_on, owner)) {
+        items.push({ kind: 'project', project: p });
+      }
+    }
+    return items;
+  }
+
+  /** Display group of a project: waiting (on the owner), blocked, processing, done, canceled. */
+  function projectGroup(p, owner) {
+    const state = projState(p);
+    if (state === 'waiting') {
+      return waitsOnOwner(p.waiting_on, owner) ? 'waiting' : 'blocked';
+    }
+    return state;
+  }
+
+  const GROUP_ORDER = ['waiting', 'blocked', 'processing', 'done', 'canceled'];
+  const GROUP_LABELS = {
+    waiting: 'Waiting on you',
+    blocked: 'Blocked',
+    processing: 'Processing',
+    done: 'Done',
+    canceled: 'Canceled',
+  };
+
+  /** Projects split by display group, each group kept in last-touched order. */
+  function groupProjects(projects, owner) {
+    const groups = { waiting: [], blocked: [], processing: [], done: [], canceled: [] };
+    for (const p of Array.isArray(projects) ? projects : []) {
+      groups[projectGroup(p, owner)].push(p);
+    }
+    return groups;
+  }
+
+  /** Product family of a release card: "Burl v0.6.3" -> "Burl"; otherwise the whole name. */
+  function projectFamily(name) {
+    const m = /^(.+?)\s+v\d+(?:\.\d+)*/.exec(String(name || ''));
+    return m ? m[1] : String(name || '');
+  }
+
+  /**
+   * One summary line per family of finished projects, e.g.
+   * "Burl: 12 releases shipped, latest v0.6.3". The list is in last-touched order, so the
+   * first card of a family is its latest.
+   */
+  function doneSummaryLines(doneProjects) {
+    const families = new Map();
+    for (const p of Array.isArray(doneProjects) ? doneProjects : []) {
+      const family = projectFamily(p.name);
+      if (!families.has(family)) {
+        families.set(family, []);
+      }
+      families.get(family).push(p);
+    }
+    return [...families.entries()].map(([family, list]) => {
+      const version = /\bv\d+(?:\.\d+)*/.exec(String(list[0].name || ''));
+      const count = list.length;
+      const noun = version
+        ? count === 1
+          ? 'release'
+          : 'releases'
+        : count === 1
+          ? 'item'
+          : 'items';
+      return (
+        family +
+        ': ' +
+        count +
+        ' ' +
+        noun +
+        ' shipped' +
+        (version ? ', latest ' + version[0] : '')
+      );
+    });
+  }
+
+  /** How many completed items one "page" shows. */
+  const DONE_PAGE = 20;
+
+  /**
+   * Which completed items show when the Done group is expanded, and which controls go under
+   * them. The list is newest first. `shown` is how many the reader has asked for; it is
+   * rounded up to whole pages of DONE_PAGE and never below one page.
+   * Returns { count, more, less }: items to show, whether "Show 20 more" appears, and
+   * whether "Show less" appears (once more than one page is showing).
+   */
+  function doneWindow(total, shown) {
+    const asked = Number.isFinite(shown) ? shown : DONE_PAGE;
+    const pages = Math.max(1, Math.ceil(asked / DONE_PAGE));
+    const count = Math.min(total, pages * DONE_PAGE);
+    return { count, more: count < total, less: count > DONE_PAGE };
+  }
+
+  /** Cut text to at most `max` characters at a word boundary, adding an ellipsis. */
+  function clipWords(text, max) {
+    const s = typeof text === 'string' ? text.trim() : '';
+    if (s.length <= max) {
+      return s;
+    }
+    const cut = s.slice(0, max);
+    const space = cut.lastIndexOf(' ');
+    return (space > max * 0.5 ? cut.slice(0, space) : cut).replace(/[\s,;:.\-]+$/, '') + '\u2026';
+  }
+
+  /** Short age without "ago", e.g. "3d", "5h", "12m". */
+  function shortAge(ms, nowMs) {
+    if (!Number.isFinite(ms) || ms <= 0) {
+      return '';
+    }
+    return agoText(ms, nowMs).replace(/ ago$/, '');
+  }
+
+  // Exposed for the board-rule tests (tools/site-board.test.mjs). The page itself does not read it.
+  globalThis.TideNotesBoard = Object.freeze({
+    waitsOnOwner,
+    waitingOnYouItems,
+    projectGroup,
+    groupProjects,
+    doneSummaryLines,
+    clipWords,
+    doneWindow,
+    DONE_PAGE,
+  });
+
+  /** Pacific stamp for meter lines, e.g. "Dec 24, 7:23 PM". No zone suffix (John's layout rule). */
   function meterStampText(ms) {
     if (!Number.isFinite(ms)) {
       return '';
     }
-    return (
-      new Date(ms).toLocaleString('en-US', {
-        timeZone: 'America/Los_Angeles',
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      }) + ' PT'
-    );
+    return new Date(ms).toLocaleString('en-US', {
+      timeZone: 'America/Los_Angeles',
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
   }
 
-  /** The small line under a meter: last update and next reset, both in Pacific time. */
-  function meterMetaText(view) {
-    const parts = [];
-    if (view.state === 'nodata') {
-      return 'no data yet';
-    }
-    parts.push(
-      Number.isFinite(view.updatedMs)
-        ? 'updated ' + meterStampText(view.updatedMs)
-        : 'update time unknown',
-    );
-    if (Number.isFinite(view.nextResetMs)) {
-      parts.push(
-        (view.state === 'reset' ? 'next reset ' : 'resets ') + meterStampText(view.nextResetMs),
-      );
-    } else {
-      parts.push('reset time unknown');
-    }
-    return parts.join(' · ');
+  /** Drop a " PT" zone suffix from stored text such as project status lines. */
+  function stripZone(text) {
+    return typeof text === 'string' ? text.replace(/(\d\s?[AP]M)\s+PT\b/g, '$1') : text;
   }
+
+  /** Compact time left until `untilMs`, e.g. "3d 7h", "1h 12m", "9m". */
+  function leftText(untilMs, nowMs) {
+    if (!Number.isFinite(untilMs)) {
+      return '';
+    }
+    const totalMin = Math.max(0, Math.floor((untilMs - nowMs) / 60000));
+    const days = Math.floor(totalMin / 1440);
+    const hours = Math.floor((totalMin % 1440) / 60);
+    const minutes = totalMin % 60;
+    if (days > 0) {
+      return days + 'd ' + hours + 'h';
+    }
+    if (hours > 0) {
+      return hours + 'h ' + minutes + 'm';
+    }
+    return minutes + 'm';
+  }
+
+  /** Age of a reading, e.g. "2d ago", "7h ago", "12m ago". */
+  function agoText(updatedMs, nowMs) {
+    if (!Number.isFinite(updatedMs)) {
+      return '';
+    }
+    const min = Math.max(0, Math.floor((nowMs - updatedMs) / 60000));
+    if (min >= 1440) {
+      return Math.floor(min / 1440) + 'd ago';
+    }
+    if (min >= 60) {
+      return Math.floor(min / 60) + 'h ago';
+    }
+    return min + 'm ago';
+  }
+
+  const METER_NAMES = {
+    claudeSession: 'Claude',
+    claude: 'Claude',
+    muse: 'Kaida',
+  };
+  const KIND_LABELS = { weekly: 'Weekly', session: 'Session', daily: 'Daily', monthly: 'Monthly' };
 
   /**
-   * One meter row for any of the seven slots. Colored when the reading is current or the window
-   * has auto-reset; grey when there is no data or the reading cannot be trusted.
+   * One meter card. Layout: name, kind label (WEEKLY / SESSION) and a state chip on top, with
+   * the percent and "used" beside them; time left; the bar; the reset time; the updated line.
+   * One rule for old readings: cyan only for a fresh measured reading. A stale reading keeps a
+   * readable muted number, a "Stale" chip and a hatched, outlined bar. A 0% assumed after a
+   * reset is never a fresh reading: it is muted and labeled "Assumed since reset".
+   * Yellow outline past the stop line (80%), red outline at 100%; the percent takes the same
+   * color as its outline.
    */
   function meterRow(def, slot, stopAt, nowMs, compact) {
     const view = TideMeters.meterView(def.key, slot, nowMs);
     const shown = view.percent == null ? 0 : pct(view.percent);
+    const assumed = view.state === 'reset';
     const tone =
       view.state === 'reading'
         ? usageMeterTone(
@@ -1120,47 +1329,90 @@
               percent: view.percent,
               resetsAt: Number.isFinite(view.nextResetMs)
                 ? new Date(view.nextResetMs).toISOString()
-                : '',
+                : new Date(nowMs + 1).toISOString(),
             },
             nowMs,
             stopAt,
           )
         : 'ok';
-    const kindText = view.state === 'reset' ? 'Reset' : def.kind;
-    const meta = meterMetaText(view);
     const grey = view.tone === 'grey';
+    const name = METER_NAMES[def.key] || def.label;
+    const kind = KIND_LABELS[def.kind] || def.kind;
+    const left = Number.isFinite(view.nextResetMs) ? leftText(view.nextResetMs, nowMs) : '';
+    let resetLine;
+    if (view.state === 'nodata') {
+      resetLine = 'No reading posted yet';
+    } else if (Number.isFinite(view.nextResetMs)) {
+      resetLine =
+        (assumed ? 'Next reset ' : 'Resets ') + meterStampText(view.nextResetMs);
+    } else if (def.kind === 'session' && assumed) {
+      resetLine = 'No active session';
+    } else {
+      resetLine = 'Reset time unknown';
+    }
+    let updatedLine = '';
+    if (view.state !== 'nodata') {
+      updatedLine = Number.isFinite(view.updatedMs)
+        ? (assumed ? 'Last reading ' : 'Updated ') +
+          meterStampText(view.updatedMs) +
+          ' \u00b7 ' +
+          agoText(view.updatedMs, nowMs)
+        : 'Update time unknown';
+    }
+    const age = shortAge(view.updatedMs, nowMs);
+    const chips = [];
+    if (assumed) {
+      chips.push(h('span', { className: 'meter-chip assumed' }, 'Assumed since reset'));
+    }
+    if (view.stale) {
+      chips.push(
+        h('span', { className: 'meter-chip stale' }, 'Stale' + (age ? ' \u00b7 ' + age : '')),
+      );
+    }
+    const outline = tone === 'capped' ? ' is-capped' : tone === 'warn' ? ' is-warn' : '';
+    const look = assumed ? ' is-assumed' : view.stale ? ' is-stale-meter' : grey ? ' is-grey-meter' : '';
     return h(
       'div',
       {
         className:
-          'usage-row meter-row' +
+          'meter' +
           (compact ? ' meter-compact' : '') +
-          (tone === 'warn' ? ' is-warn' : '') +
-          (tone === 'capped' ? ' is-capped' : '') +
-          (view.state === 'reset' ? ' is-reset' : '') +
-          (grey ? ' is-stale-field is-grey-meter' : ''),
+          outline +
+          (assumed ? ' is-reset' : '') +
+          look,
         'data-meter': def.key,
         'data-meter-state': view.state,
         'data-meter-tone': view.tone,
+        'data-meter-assumed': assumed ? 'true' : 'false',
+        'data-meter-stale': view.stale ? 'true' : 'false',
       },
       h(
-        'span',
-        { className: 'usage-label' },
+        'div',
+        { className: 'meter-top' },
         h(
-          'span',
-          { className: 'usage-name' },
-          def.key === 'claudeSession' || def.key === 'claude' ? 'Claude' : def.label,
+          'div',
+          { className: 'meter-id' },
+          h('span', { className: 'meter-name' }, name),
+          h('span', { className: 'meter-kind' }, kind),
+          left
+            ? h(
+                'span',
+                { className: 'meter-left', 'data-resets-at': String(view.nextResetMs) },
+                left + ' left',
+              )
+            : null,
         ),
         h(
           'span',
-          { className: 'usage-kind' + (view.state === 'reset' ? ' meter-reset-tag' : '') },
-          kindText,
+          { className: 'meter-pct' },
+          view.percent == null ? '\u2013' : shown + '%',
+          view.percent == null ? null : h('span', { className: 'meter-used' }, ' used'),
         ),
       ),
       h(
         'div',
         {
-          className: 'usage-bar',
+          className: 'meter-bar',
           role: 'progressbar',
           'aria-valuemin': '0',
           'aria-valuemax': '100',
@@ -1168,25 +1420,98 @@
           'aria-label':
             def.label +
             ' usage ' +
-            (view.percent == null ? 'unknown' : shown + ' percent') +
-            '. ' +
-            meta,
+            (view.percent == null ? 'unknown' : shown + ' percent used') +
+            (assumed ? ', assumed since reset' : view.stale ? ', stale' : ''),
         },
         h('div', {
-          className:
-            'fill usage-fill' +
-            (tone === 'warn' ? ' is-warn' : '') +
-            (tone === 'capped' ? ' is-capped' : ''),
+          className: 'meter-fill' + outline,
           'aria-hidden': 'true',
           style: { width: (view.percent == null ? 0 : shown) + '%' },
         }),
       ),
-      h('span', { className: 'usage-pct' }, view.percent == null ? '–' : shown + '%'),
-      h('span', { className: 'usage-at meter-meta' }, meta),
+      chips.length ? h('div', { className: 'meter-chips' }, ...chips) : null,
+      h('div', { className: 'meter-reset' }, resetLine),
+      updatedLine ? h('div', { className: 'meter-updated' }, updatedLine) : null,
     );
   }
 
-  /** All seven meters: Grok Bot, the Claude pair on one row, Muse, ChatGPT, Gemini, Copilot. */
+  /**
+   * Free-tier reference for the free tools the team uses. Static facts from official pages,
+   * checked Dec 27, 2026. "Not published" means the vendor gives no number.
+   */
+  const FREE_TIER = [
+    {
+      tool: 'ChatGPT Free',
+      models:
+        'GPT-6 Luna, GPT-6.1 Terra, GPT-5 Thinking Mini (pricing page). The Help Center FAQ still says GPT-5.6 Luna.',
+      limits:
+        'Everyday text chats unlimited, subject to abuse safeguards. Uploads, data analysis and image creation are limited; no numbers published.',
+      reset: 'ChatGPT shows the reset time when a tool limit is hit.',
+      source: 'https://chatgpt.com/pricing',
+    },
+    {
+      tool: 'Gemini app (no AI plan)',
+      models: 'Auto: mostly Flash-Lite; prompts needing deeper reasoning may go to Flash or Pro.',
+      limits: 'Compute-based "standard limits"; no number published.',
+      reset: 'Refreshes every 5 hours until the weekly limit is reached.',
+      source: 'https://support.google.com/gemini/answer/16275805',
+    },
+    {
+      tool: 'Gemini API free tier',
+      models: 'Free-of-charge models include Gemini 4 Hydrogen, used by the scripted reviews.',
+      limits: 'Per-model requests per minute and per day; see the rate-limits page.',
+      reset: 'Daily request limits reset at midnight Pacific.',
+      source: 'https://ai.google.dev/gemini-api/docs/rate-limits',
+    },
+    {
+      tool: 'GitHub Copilot Free',
+      models: 'Auto model selection only.',
+      limits:
+        '2,000 completions a month, plus an AI-credit allowance for chat and agents; credit amount not published.',
+      reset: 'Monthly. The reset day and time are not stated on the plans page.',
+      source: 'https://docs.github.com/en/copilot/get-started/plans',
+    },
+    {
+      tool: 'Kaida (Muse)',
+      models: 'Muse.',
+      limits: 'No published limit found.',
+      reset: "Weekly, Sundays 4:58 AM (from Kaida's usage lines).",
+      source: '',
+    },
+  ];
+
+  /** Free-tier model info section, collapsed by default to keep the phone view short. */
+  function freeTierSection() {
+    return h(
+      'details',
+      { className: 'freetier', 'aria-label': 'Free-tier model info' },
+      h(
+        'summary',
+        {},
+        'FREE-TIER MODELS ',
+        h('span', { className: 'count' }, 'checked Dec 27, 2026'),
+      ),
+      ...FREE_TIER.map((row) =>
+        h(
+          'article',
+          { className: 'ft-row' },
+          h('h3', {}, row.tool),
+          h('div', { className: 'ft-line' }, h('b', {}, 'Models: '), row.models),
+          h('div', { className: 'ft-line' }, h('b', {}, 'Limits: '), row.limits),
+          h('div', { className: 'ft-line' }, h('b', {}, 'Resets: '), row.reset),
+          row.source
+            ? h('div', { className: 'ft-src' }, row.source.replace(/^https:\/\//, ''))
+            : null,
+        ),
+      ),
+    );
+  }
+
+  /**
+   * All meters: Grok Bot, the Claude pair on one row, Kaida, ChatGPT, Gemini, Copilot, then
+   * free-tier info. Meters with no reading are collapsed into one row,
+   * "No reading yet: ChatGPT, Gemini, Copilot", instead of one empty card each.
+   */
   function usageBlock(usage) {
     const slots = usage && typeof usage === 'object' ? usage : {};
     const now = Date.now();
@@ -1195,34 +1520,75 @@
     TideMeters.METERS.forEach((def) => {
       byKey[def.key] = def;
     });
-    const pair = h(
-      'div',
-      { className: 'meter-pair', 'aria-label': 'Claude session and weekly' },
-      meterRow(byKey.claudeSession, slots.claudeSession, stopAt, now, true),
-      meterRow(byKey.claude, slots.claude, stopAt, now, true),
-    );
+    const missing = [];
+    const card = (def, compact) => {
+      if (TideMeters.meterView(def.key, slots[def.key], now).state === 'nodata') {
+        missing.push(def.label);
+        return null;
+      }
+      return meterRow(def, slots[def.key], stopAt, now, compact);
+    };
+    const grok = card(byKey.grokBot, false);
+    const session = card(byKey.claudeSession, true);
+    const weekly = card(byKey.claude, true);
+    const pair =
+      session && weekly
+        ? h(
+            'div',
+            { className: 'meter-pair', 'aria-label': 'Claude session and weekly' },
+            session,
+            weekly,
+          )
+        : session || weekly;
+    const muse = card(byKey.muse, false);
+    const extras = [
+      card(byKey.chatgpt, false),
+      card(byKey.gemini, false),
+      card(byKey.copilot, false),
+    ];
     return h(
       'section',
       { className: 'usage', 'aria-label': 'Usage', 'data-stop-at': String(stopAt) },
       h('h2', {}, 'USAGE'),
-      meterRow(byKey.grokBot, slots.grokBot, stopAt, now, false),
+      grok,
       pair,
-      meterRow(byKey.muse, slots.muse, stopAt, now, false),
-      meterRow(byKey.chatgpt, slots.chatgpt, stopAt, now, false),
-      meterRow(byKey.gemini, slots.gemini, stopAt, now, false),
-      meterRow(byKey.copilot, slots.copilot, stopAt, now, false),
+      muse,
+      ...extras,
+      missing.length
+        ? h(
+            'div',
+            { className: 'meter-missing', 'data-missing-meters': missing.join(',') },
+            'No reading yet: ' + missing.join(', '),
+          )
+        : null,
       h(
         'p',
         { className: 'usage-note' },
-        'Colored means current, or reset to 0% after a known reset time. Grey means no data yet ' +
-          'or a reading too old to trust. A meter turns amber above ' +
+        'Cyan means a fresh reading. Muted with a hatched bar means stale. ' +
+          'Muted "0%" marked "Assumed since reset" was not measured. Yellow outline past ' +
           pct(stopAt) +
-          '% and red at a 100% cap until its reset.',
+          '%, red at 100%.',
       ),
+      freeTierSection(),
     );
   }
 
-  function archiveSection(items) {
+  /** Accuracy table moved off the main scroll: one summary line that opens the full table. */
+  function accuracyDetails(generated, nowMs, allStale) {
+    const table = accuracyTable(generated, nowMs, allStale);
+    if (!table) {
+      return null;
+    }
+    const rows = generated.accuracy.filter((row) => row && typeof row === 'object').length;
+    return h(
+      'details',
+      { className: 'accuracy-details' },
+      h('summary', {}, 'Accuracy: ' + rows + (rows === 1 ? ' row' : ' rows') + ' (tap to open)'),
+      table,
+    );
+  }
+
+  function archiveSection(items, owner) {
     if (!items.length) {
       return null;
     }
@@ -1230,7 +1596,7 @@
       'details',
       { className: 'archive' },
       h('summary', {}, 'ARCHIVE ', h('span', { className: 'count' }, String(items.length))),
-      ...items.map((p) => projectCard(p)),
+      ...items.map((p) => projectCard(p, owner)),
     );
   }
   const lsGet = (k, d) => {
@@ -1245,6 +1611,8 @@
     current = data;
     const st = {
       focus: false,
+      doneOpen: false,
+      doneShown: 20,
       selected: (data.bots[0] || {}).name,
       local: lsGet('local-' + (data.stamp || ''), {}),
     };
@@ -1317,7 +1685,7 @@
         p.lastActivity && typeof p.lastActivity === 'object'
           ? {
               at: str(p.lastActivity.at, 40),
-              text: str(p.lastActivity.text, 180),
+              text: str(stripZone(p.lastActivity.text), 180),
               source: str(p.lastActivity.source, 80),
             }
           : null,
@@ -1341,11 +1709,18 @@
         : [];
     const projects = pickProjects(data.projects);
     const archived = pickProjects(data.archive);
-    const projWaiting = () => projects.filter((p) => projState(p) === 'waiting');
+    const owner = name;
+    // One source of truth for "waiting on you": open decisions plus projects waiting on the owner.
+    const waitingOnYou = () => waitingOnYouItems(open(), projects, owner);
+    const projGroups = () => groupProjects(projects, owner);
+    const projWaiting = () => projGroups().waiting;
     const projLine = () => {
       if (!projects.length) return '';
-      const w = projWaiting();
-      return ` ${n(projects.length, 'project', 'projects')} tracked, ${w.length} waiting${w.length ? ': ' + w.map((p) => `${p.name} on ${p.waiting_on || 'something'}`).join('; ') : ''}.`;
+      const g = projGroups();
+      const parts = [];
+      if (g.waiting.length) parts.push(`${g.waiting.length} waiting on you: ` + g.waiting.map((p) => `${p.name} on ${p.waiting_on || 'something'}`).join('; '));
+      if (g.blocked.length) parts.push(`${g.blocked.length} blocked on someone or something else`);
+      return ` ${n(projects.length, 'project', 'projects')} tracked${parts.length ? ', ' + parts.join(', ') : ''}.`;
     };
     const computerLine = () => (data.computer ? data.computer.spoken || '' : '');
 
@@ -1356,7 +1731,7 @@
           ? ` The one to do first is ${o[0].title.replace(/\.$/, '').toLowerCase()}.`
           : ' Nothing is waiting on you.';
         speak(
-          `Good morning${name ? ', ' + name : ''}. ${n(bots.length, 'bot', 'bots')} on the roster. ${flagLine()} ${computerLine()} ${n(o.length, 'decision is', 'decisions are')} waiting.${projLine()}${first}`,
+          `Good morning${name ? ', ' + name : ''}. ${n(bots.length, 'bot', 'bots')} on the roster. ${flagLine()} ${computerLine()} ${n(waitingOnYou().length, 'item is', 'items are')} waiting on you.${projLine()}${first}`,
         );
       },
       status() {
@@ -1395,16 +1770,19 @@
             : '';
         speak(
           `Status report. ${flagLine()} ${data.statusLine || ''}${grok}${claude}${session}${muse}` +
-            `${stop} ${n(open().length, 'decision is', 'decisions are')} in the queue. ` +
+            `${stop} ${n(waitingOnYou().length, 'item is', 'items are')} waiting on you. ` +
             `Data as of ${data.updated}.`,
         );
       },
       waiting() {
-        const o = open();
+        const items = waitingOnYou();
+        const titles = items.map((it) =>
+          it.kind === 'decision' ? it.decision.title : `${it.project.name} on ${it.project.waiting_on || 'you'}`,
+        );
         speak(
-          o.length
-            ? `${n(o.length, 'item needs', 'items need')} you. ${o.map((d) => d.title).join('. Next: ')}. Approve and Later only change this screen.`
-            : 'Nothing is marked waiting on you.',
+          items.length
+            ? `${n(items.length, 'item needs', 'items need')} you. ${titles.join('. Next: ')}. Approve and Later only change this screen.`
+            : 'Nothing is waiting on you.',
         );
       },
       projects() {
@@ -1435,11 +1813,175 @@
       draw();
     }
 
+    /**
+     * Waiting on you, above Usage. Empty: one quiet line. With items: the strongest card on
+     * the page. The count is waitingOnYou().length, the same list the header uses.
+     */
+    function waitingPanel(o, later) {
+      const items = waitingOnYou();
+      if (!items.length && !later.length) {
+        return h(
+          'section',
+          { className: 'waiting-line', 'aria-label': 'Waiting on you', 'data-waiting-count': '0' },
+          'Nothing waiting on you',
+        );
+      }
+      return h(
+        'section',
+        {
+          className: 'panel waiting-card' + (items.length ? ' has-items' : ''),
+          'aria-label': 'Waiting on you',
+          'data-waiting-count': String(items.length),
+        },
+        h('h2', {}, 'WAITING ON YOU ', h('span', { className: 'count' }, String(items.length))),
+        items.length ? null : h('div', { className: 'empty' }, 'Nothing waiting on you'),
+        ...items.map((it) => {
+          if (it.kind === 'project') {
+            const p = it.project;
+            return h(
+              'article',
+              { className: 'item waiting-project' },
+              h('div', { className: 'from' }, 'Project' + (p.updated ? ' \u00b7 ' + stripZone(p.updated) : '')),
+              h('h3', {}, p.name),
+              h(
+                'div',
+                { className: 'detail' },
+                h('b', {}, 'Waiting on: '),
+                stripZone(p.waiting_on || 'you'),
+              ),
+            );
+          }
+          const d = it.decision;
+          return h(
+            'article',
+            { className: 'item' },
+            h('div', { className: 'from' }, `${d.from} \u00b7 ${d.since}`),
+            h('h3', {}, d.title),
+            h('div', { className: 'detail' }, stripZone(d.detail)),
+            h(
+              'div',
+              { className: 'actions' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'act primary',
+                  onclick: () => setLocal(d.id, 'approved'),
+                },
+                'Approve',
+              ),
+              h(
+                'button',
+                { type: 'button', className: 'act', onclick: () => setLocal(d.id, 'later') },
+                'Later',
+              ),
+            ),
+          );
+        }),
+        later.length
+          ? h(
+              'div',
+              { className: 'later-wrap' },
+              h('h2', {}, 'LATER ', h('span', { className: 'count' }, later.length)),
+              later.map((d) =>
+                h(
+                  'article',
+                  { className: 'item', onclick: () => setLocal(d.id, 'open') },
+                  h('div', { className: 'from' }, `${d.from} \u00b7 parked (tap to reopen)`),
+                  h('h3', {}, d.title),
+                ),
+              ),
+            )
+          : null,
+      );
+    }
+
     const ageH = (Date.now() - Date.parse(data.updatedIso || 0)) / 36e5;
     const body = h('div');
+    /**
+     * Completed projects: collapsed by default. Expanded, it shows the 20 most recent, then
+     * "Show 20 more" while older ones remain, and "Show less" once more than 20 show.
+     * Both controls are real buttons, so they work by tap and by keyboard.
+     */
+    function doneSection(done) {
+      const win = doneWindow(done.length, st.doneShown);
+      const redraw = (focusClass) => {
+        draw();
+        const target = root.querySelector(focusClass);
+        if (target) {
+          target.focus();
+        }
+      };
+      const controls = [];
+      if (win.more) {
+        controls.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'done-more',
+              onclick: () => {
+                st.doneShown = win.count + DONE_PAGE;
+                st.doneOpen = true;
+                redraw(doneWindow(done.length, st.doneShown).more ? '.done-more' : '.done-less');
+              },
+            },
+            'Show ' + DONE_PAGE + ' more',
+          ),
+        );
+      }
+      if (win.less) {
+        controls.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'done-less',
+              onclick: () => {
+                st.doneShown = DONE_PAGE;
+                st.doneOpen = true;
+                redraw('.done-more');
+              },
+            },
+            'Show less',
+          ),
+        );
+      }
+      return h(
+        'details',
+        {
+          className: 'proj-done',
+          'data-group': 'done',
+          open: st.doneOpen ? true : null,
+          ontoggle: (event) => {
+            st.doneOpen = event.currentTarget.open;
+          },
+        },
+        h(
+          'summary',
+          {},
+          doneSummaryLines(done).join(' \u00b7 ') || done.length + ' done',
+        ),
+        ...done.slice(0, win.count).map((p) => projectCard(p, owner)),
+        controls.length
+          ? h(
+              'div',
+              { className: 'done-controls' },
+              ...controls,
+              h(
+                'span',
+                { className: 'done-count', role: 'status' },
+                'Showing ' + win.count + ' of ' + done.length,
+              ),
+            )
+          : null,
+      );
+    }
+
     function draw() {
       const o = open(),
         later = decisions().filter((d) => d.state === 'later');
+      const groups = projGroups();
       const sel = bots.find((b) => b.name === st.selected) || bots[0] || {};
       const c = data.computer;
       const beat = heartbeatView(data.generated, Date.now());
@@ -1452,7 +1994,7 @@
               'div',
               {},
               h('div', { className: 'brand' }, data.brand || ''),
-              h('div', { className: 'sub' }, 'SYSTEMS ONLINE'),
+              h('div', { className: 'sub' }, 'Tide Notes'),
             ),
             h(
               'div',
@@ -1462,7 +2004,7 @@
                 { className: ageH > 24 ? 'stale' : '' },
                 'Updated ' + (data.updated || '?'),
               ),
-              h('div', {}, `${o.length} waiting · ${flagged} flagged`),
+              h('div', { 'data-waiting-count': String(waitingOnYou().length) }, `${waitingOnYou().length} waiting on you · ${flagged} flagged`),
               beat.stale
                 ? h('div', { className: 'autofill-stopped', role: 'status' }, beat.text)
                 : null,
@@ -1479,6 +2021,7 @@
               ),
             ),
           ),
+          waitingPanel(o, later),
           usageBlock(data.usage),
           h(
             'div',
@@ -1510,7 +2053,7 @@
                     ),
                   ),
                   h('div', { className: 'bot-role' }, `${b.role} · owner ${b.owner}`),
-                  h('div', { className: 'bot-last' }, b.last),
+                  h('div', { className: 'bot-last' }, stripZone(b.last)),
                 ),
               ),
               sel.name
@@ -1541,7 +2084,7 @@
                         ),
                       ),
                     ),
-                    h('div', { className: 'detail' }, c.detail || ''),
+                    h('div', { className: 'detail' }, stripZone(c.detail || '')),
                   )
                 : null,
             ),
@@ -1561,54 +2104,6 @@
             ),
             h(
               'section',
-              { className: 'panel right' },
-              h('h2', {}, 'WAITING ON YOU ', h('span', { className: 'count' }, o.length)),
-              o.length ? null : h('div', { className: 'empty' }, 'No open items.'),
-              o.map((d) =>
-                h(
-                  'article',
-                  { className: 'item' },
-                  h('div', { className: 'from' }, `${d.from} · ${d.since}`),
-                  h('h3', {}, d.title),
-                  h('div', { className: 'detail' }, d.detail),
-                  h(
-                    'div',
-                    { className: 'actions' },
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'act primary',
-                        onclick: () => setLocal(d.id, 'approved'),
-                      },
-                      'Approve',
-                    ),
-                    h(
-                      'button',
-                      { type: 'button', className: 'act', onclick: () => setLocal(d.id, 'later') },
-                      'Later',
-                    ),
-                  ),
-                ),
-              ),
-              later.length
-                ? h(
-                    'div',
-                    { className: 'later-wrap' },
-                    h('h2', {}, 'LATER ', h('span', { className: 'count' }, later.length)),
-                    later.map((d) =>
-                      h(
-                        'article',
-                        { className: 'item', onclick: () => setLocal(d.id, 'open') },
-                        h('div', { className: 'from' }, `${d.from} · parked (tap to reopen)`),
-                        h('h3', {}, d.title),
-                      ),
-                    ),
-                  )
-                : null,
-            ),
-            h(
-              'section',
               { className: 'panel projects' },
               h(
                 'h2',
@@ -1617,14 +2112,36 @@
                 h(
                   'span',
                   { className: 'count' },
-                  projects.length ? `${projWaiting().length} waiting · ${projects.length}` : '0',
+                  projects.length
+                    ? `${groups.waiting.length} waiting on you \u00b7 ${groups.blocked.length} blocked \u00b7 ${projects.length}`
+                    : '0',
                 ),
               ),
-              projects.length
-                ? projects.map((p) => projectCard(p))
-                : h('div', { className: 'empty' }, 'No projects listed yet.'),
-              archiveSection(archived),
-              accuracyTable(data.generated, Date.now(), autoFillStopped(Date.now())),
+              projects.length ? null : h('div', { className: 'empty' }, 'No projects listed yet.'),
+              ...['waiting', 'blocked', 'processing'].flatMap((group) =>
+                groups[group].length
+                  ? [
+                      h(
+                        'h3',
+                        { className: 'proj-group', 'data-group': group },
+                        GROUP_LABELS[group] + ' ',
+                        h('span', { className: 'count' }, String(groups[group].length)),
+                      ),
+                      ...groups[group].map((p) => projectCard(p, owner)),
+                    ]
+                  : [],
+              ),
+              groups.done.length ? doneSection(groups.done) : null,
+              groups.canceled.length
+                ? h(
+                    'details',
+                    { className: 'proj-done', 'data-group': 'canceled' },
+                    h('summary', {}, 'Canceled: ' + groups.canceled.length),
+                    ...groups.canceled.map((p) => projectCard(p, owner)),
+                  )
+                : null,
+              archiveSection(archived, owner),
+              accuracyDetails(data.generated, Date.now(), autoFillStopped(Date.now())),
             ),
           ),
           h(
