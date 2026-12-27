@@ -1429,3 +1429,170 @@ summary:focus-visible {
 .proj-activity {
   overflow-wrap: anywhere;
 }
+
+/* Round 2: Claude design critique (Dec 27, 2026) */
+.waiting-line {
+  margin: 8px 0 4px;
+  padding: 10px 12px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+  font-size: 14px;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+.waiting-card {
+  margin: 8px 0 12px;
+  padding: 12px;
+}
+.waiting-card.has-items {
+  border: 2px solid var(--wait);
+  background: var(--card);
+}
+.waiting-card h2 {
+  color: var(--text);
+}
+.meter-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.meter-chip {
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.meter-used {
+  font-size: 12px;
+  font-weight: 600;
+  margin-left: 2px;
+}
+.meter.is-warn .meter-pct {
+  color: var(--warn);
+}
+.meter.is-capped .meter-pct {
+  color: var(--danger);
+}
+.meter.is-stale-meter .meter-pct,
+.meter.is-stale-meter .meter-name,
+.meter.is-stale-meter .meter-left,
+.meter.is-stale-meter .meter-reset,
+.meter.is-stale-meter .meter-kind,
+.meter.is-assumed .meter-pct,
+.meter.is-assumed .meter-name,
+.meter.is-assumed .meter-left,
+.meter.is-assumed .meter-reset,
+.meter.is-assumed .meter-kind {
+  color: var(--muted);
+}
+.meter.is-stale-meter .meter-bar,
+.meter.is-assumed .meter-bar {
+  outline: 1px solid var(--grey);
+  outline-offset: -1px;
+  background: transparent;
+}
+.meter.is-stale-meter .meter-fill,
+.meter.is-assumed .meter-fill {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--grey) 0 3px,
+    transparent 3px 6px
+  );
+}
+.meter.is-assumed .meter-fill {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--grey) 0 2px,
+    transparent 2px 6px
+  );
+}
+.meter-missing {
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-card);
+  color: var(--muted);
+  font-size: 14px;
+}
+.tools .refresh-btn {
+  border-color: var(--line);
+  color: var(--text);
+}
+.proj {
+  padding: 12px;
+  margin: 8px 0;
+  border-top: 0;
+}
+.proj-group {
+  margin: 12px 0 4px;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 600;
+}
+.chip.is-blocked {
+  color: var(--muted);
+}
+.chip.waiting {
+  color: var(--wait);
+}
+.proj-details summary,
+.proj-done summary,
+.accuracy-details summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.proj-done,
+.accuracy-details {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.footer,
+.ft-src {
+  color: var(--muted);
+}
+.waiting-card,
+.waiting-line {
+  opacity: 1 !important;
+  transform: none !important;
+  animation: none !important;
+}
+
+.proj-head {
+  align-items: flex-start;
+}
+.proj-name {
+  flex: 1 1 auto;
+}
+.meter-compact .meter-name-row {
+  gap: 4px;
+}
+.meter-compact .meter-chip {
+  font-size: 10px;
+  padding: 0 4px;
+}
+.projects h2 .count {
+  display: block;
+  text-align: left;
+  letter-spacing: 0;
+}
+
+.meter-pct {
+  white-space: nowrap;
+}
+.meter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}

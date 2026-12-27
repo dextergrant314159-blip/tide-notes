@@ -296,9 +296,10 @@
   /**
    * What one meter shows now, with the one color rule for all seven meters:
    * - colored: a reading posted inside its active window and no older than the meter's stale
-   *   window, or a window that has auto-reset since (shown as 0% and labeled "Reset");
+   *   window;
    * - grey: never reported, no readable percent, no update time, a reading older than the
-   *   meter's stale window, or no known reset and older than the meter's fallback window.
+   *   meter's stale window, no known reset and older than the meter's fallback window, or a
+   *   window that has reset since the last reading (shown as 0%, assumed, not measured).
    * A Claude Session window never rolls forward on its own: once its end has passed the meter
    * shows 0% "Reset" with no next reset until the next reading starts a new window.
    * A stored reset that the publish step rolled forward is handled by comparing the update time
@@ -308,7 +309,7 @@
    * @param {number} nowMs Current time.
    * @returns {{ key, label, kind, tone: 'colored'|'grey', state: 'reading'|'reset'|'nodata'|'unknown',
    *   percent: number|null, capped: boolean, updatedMs: number, nextResetMs: number,
-   *   resetKnown: boolean, stale: boolean }}
+   *   resetKnown: boolean, stale: boolean, assumed: boolean }}
    */
   function meterView(key, slot, nowMs) {
     const def = meterDef(key);
@@ -324,6 +325,7 @@
       nextResetMs: NaN,
       resetKnown: false,
       stale: false,
+      assumed: false,
     };
     if (!slot || typeof slot !== 'object' || slot.state === 'nodata') {
       return view;
@@ -372,7 +374,7 @@
         def.schedule.type !== 'session' && windowStart <= nowMs && updatedMs < windowStart;
       view.nextResetMs = storedReset;
       if (missedReset) {
-        return { ...view, tone: 'colored', state: 'reset', percent: 0 };
+        return assumedReset(def, { ...view, tone: 'grey', state: 'reset', percent: 0 }, nowMs);
       }
       return markStale(def, { ...view, tone: 'colored', state: 'reading', percent, capped }, nowMs);
     }
@@ -389,7 +391,7 @@
             nowMs,
           );
         }
-        return { ...view, tone: 'colored', state: 'reset', percent: 0, nextResetMs: NaN };
+        return assumedReset(def, { ...view, tone: 'grey', state: 'reset', percent: 0, nextResetMs: NaN }, nowMs);
       }
       if (storedReset > nowMs) {
         return markStale(
@@ -398,7 +400,7 @@
           nowMs,
         );
       }
-      return { ...view, tone: 'colored', state: 'reset', percent: 0, nextResetMs: NaN };
+      return assumedReset(def, { ...view, tone: 'grey', state: 'reset', percent: 0, nextResetMs: NaN }, nowMs);
     }
 
     // The stored reset has passed.
@@ -413,21 +415,43 @@
           nowMs,
         );
       }
-      return {
+      return assumedReset(
+        def,
+        {
+          ...view,
+          tone: 'grey',
+          state: 'reset',
+          percent: 0,
+          nextResetMs: rollResetForward(key, end, nowMs),
+        },
+        nowMs,
+      );
+    }
+    return assumedReset(
+      def,
+      {
         ...view,
-        tone: 'colored',
+        tone: 'grey',
         state: 'reset',
         percent: 0,
-        nextResetMs: rollResetForward(key, end, nowMs),
-      };
+        nextResetMs: rollResetForward(key, storedReset, nowMs),
+      },
+      nowMs,
+    );
+  }
+
+
+  /**
+   * A 0% shown after a reset is assumed, not measured, so it is never colored. If the last
+   * measured reading is itself older than the meter's stale window, mark it stale too, so every
+   * old reading carries the same stale mark.
+   */
+  function assumedReset(def, view, nowMs) {
+    const out = { ...view, tone: 'grey', assumed: true };
+    if (Number.isFinite(out.updatedMs) && nowMs - out.updatedMs > staleAfterMs(def)) {
+      out.stale = true;
     }
-    return {
-      ...view,
-      tone: 'colored',
-      state: 'reset',
-      percent: 0,
-      nextResetMs: rollResetForward(key, storedReset, nowMs),
-    };
+    return out;
   }
 
   /**
