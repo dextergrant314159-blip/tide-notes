@@ -1201,6 +1201,23 @@
     });
   }
 
+  /** How many completed items one "page" shows. */
+  const DONE_PAGE = 20;
+
+  /**
+   * Which completed items show when the Done group is expanded, and which controls go under
+   * them. The list is newest first. `shown` is how many the reader has asked for; it is
+   * rounded up to whole pages of DONE_PAGE and never below one page.
+   * Returns { count, more, less }: items to show, whether "Show 20 more" appears, and
+   * whether "Show less" appears (once more than one page is showing).
+   */
+  function doneWindow(total, shown) {
+    const asked = Number.isFinite(shown) ? shown : DONE_PAGE;
+    const pages = Math.max(1, Math.ceil(asked / DONE_PAGE));
+    const count = Math.min(total, pages * DONE_PAGE);
+    return { count, more: count < total, less: count > DONE_PAGE };
+  }
+
   /** Cut text to at most `max` characters at a word boundary, adding an ellipsis. */
   function clipWords(text, max) {
     const s = typeof text === 'string' ? text.trim() : '';
@@ -1228,6 +1245,8 @@
     groupProjects,
     doneSummaryLines,
     clipWords,
+    doneWindow,
+    DONE_PAGE,
   });
 
   /** Pacific stamp for meter lines, e.g. "Dec 24, 7:23 PM". No zone suffix (John's layout rule). */
@@ -1592,6 +1611,8 @@
     current = data;
     const st = {
       focus: false,
+      doneOpen: false,
+      doneShown: 20,
       selected: (data.bots[0] || {}).name,
       local: lsGet('local-' + (data.stamp || ''), {}),
     };
@@ -1877,6 +1898,86 @@
 
     const ageH = (Date.now() - Date.parse(data.updatedIso || 0)) / 36e5;
     const body = h('div');
+    /**
+     * Completed projects: collapsed by default. Expanded, it shows the 20 most recent, then
+     * "Show 20 more" while older ones remain, and "Show less" once more than 20 show.
+     * Both controls are real buttons, so they work by tap and by keyboard.
+     */
+    function doneSection(done) {
+      const win = doneWindow(done.length, st.doneShown);
+      const redraw = (focusClass) => {
+        draw();
+        const target = root.querySelector(focusClass);
+        if (target) {
+          target.focus();
+        }
+      };
+      const controls = [];
+      if (win.more) {
+        controls.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'done-more',
+              onclick: () => {
+                st.doneShown = win.count + DONE_PAGE;
+                st.doneOpen = true;
+                redraw(doneWindow(done.length, st.doneShown).more ? '.done-more' : '.done-less');
+              },
+            },
+            'Show ' + DONE_PAGE + ' more',
+          ),
+        );
+      }
+      if (win.less) {
+        controls.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'done-less',
+              onclick: () => {
+                st.doneShown = DONE_PAGE;
+                st.doneOpen = true;
+                redraw('.done-more');
+              },
+            },
+            'Show less',
+          ),
+        );
+      }
+      return h(
+        'details',
+        {
+          className: 'proj-done',
+          'data-group': 'done',
+          open: st.doneOpen ? true : null,
+          ontoggle: (event) => {
+            st.doneOpen = event.currentTarget.open;
+          },
+        },
+        h(
+          'summary',
+          {},
+          doneSummaryLines(done).join(' \u00b7 ') || done.length + ' done',
+        ),
+        ...done.slice(0, win.count).map((p) => projectCard(p, owner)),
+        controls.length
+          ? h(
+              'div',
+              { className: 'done-controls' },
+              ...controls,
+              h(
+                'span',
+                { className: 'done-count', role: 'status' },
+                'Showing ' + win.count + ' of ' + done.length,
+              ),
+            )
+          : null,
+      );
+    }
+
     function draw() {
       const o = open(),
         later = decisions().filter((d) => d.state === 'later');
@@ -2030,19 +2131,7 @@
                     ]
                   : [],
               ),
-              groups.done.length
-                ? h(
-                    'details',
-                    { className: 'proj-done', 'data-group': 'done' },
-                    h(
-                      'summary',
-                      {},
-                      doneSummaryLines(groups.done).join(' \u00b7 ') ||
-                        groups.done.length + ' done',
-                    ),
-                    ...groups.done.map((p) => projectCard(p, owner)),
-                  )
-                : null,
+              groups.done.length ? doneSection(groups.done) : null,
               groups.canceled.length
                 ? h(
                     'details',
