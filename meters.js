@@ -488,6 +488,177 @@
     return pacificCivil(year, month, stored.day, stored.hour, stored.minute);
   }
 
+  // ---- Free-tier use records (ChatGPT, Gemini, Copilot) ---------------------------------------
+
+  /**
+   * What is knowable about a free-tier model without polling it: when it was last used, how many
+   * runs were recorded in the current window, a documented cap, and a limit-hit message with its
+   * stated reset. Only Copilot has a documented count cap (2,000 completions a month). Gemini's
+   * free limits refresh every 5 hours; Copilot's count resets monthly. ChatGPT has no documented
+   * window here, so its record never rolls over on its own.
+   */
+  const FREE_USE = Object.freeze({
+    chatgpt: Object.freeze({ cap: null, window: null }),
+    gemini: Object.freeze({ cap: null, window: 'rolling5h' }),
+    copilot: Object.freeze({ cap: 2000, window: 'monthly' }),
+  });
+  const GEMINI_WINDOW_MS = 5 * HOUR_MS;
+
+  function isFreeMeter(key) {
+    return Object.prototype.hasOwnProperty.call(FREE_USE, key);
+  }
+
+  /** Start of the Pacific calendar month that contains ms. */
+  function monthStart(ms) {
+    const p = pacificParts(ms);
+    return pacificCivil(p.year, p.month, 1, 0, 0);
+  }
+
+  /** A stamp more than this far ahead of now is treated as corrupt (clock skew allowance). */
+  const FUTURE_SLACK_MS = 5 * 60 * 1000;
+
+  /** Stored run count, or 0 when it is not a positive whole number. */
+  function storedRuns(slot) {
+    return Number.isInteger(slot.runs) && slot.runs > 0 ? slot.runs : 0;
+  }
+
+  /** True when a stored stamp is later than now by more than the clock-skew allowance. */
+  function isFutureStamp(ms, nowMs) {
+    return Number.isFinite(ms) && ms > nowMs + FUTURE_SLACK_MS;
+  }
+
+  /**
+   * True when a stored free-use record belongs to the window that contains nowMs. Rollover
+   * happens only at the meter's own window boundary (Copilot: Pacific month; Gemini: 5 hours
+   * from the first use in the window). Only ChatGPT, which has no known window, rolls over when
+   * a stated limit reset passes. A record dated in the future is corrupt and not current.
+   */
+  function freeUseInWindow(key, slot, nowMs) {
+    const rule = FREE_USE[key];
+    const lastUsed = stampMs(slot.lastUsedAt || slot.at);
+    if (!Number.isFinite(lastUsed) || isFutureStamp(lastUsed, nowMs)) {
+      return false;
+    }
+    if (rule.window === 'monthly') {
+      return lastUsed >= monthStart(nowMs);
+    }
+    if (rule.window === 'rolling5h') {
+      const start = stampMs(slot.windowStartedAt);
+      const from = Number.isFinite(start) && !isFutureStamp(start, nowMs) ? start : lastUsed;
+      return nowMs < from + GEMINI_WINDOW_MS;
+    }
+    const statedReset = stampMs(slot.resetsAt);
+    if (slot.state === 'capped' && Number.isFinite(statedReset) && statedReset <= nowMs) {
+      return false;
+    }
+    return true;
+  }
+
+  /** True when a capped record's stated reset has passed. */
+  function statedResetPassed(slot, nowMs) {
+    const statedReset = stampMs(slot.resetsAt);
+    return slot.state === 'capped' && Number.isFinite(statedReset) && statedReset <= nowMs;
+  }
+
+  /**
+   * Record one use of a free-tier model. Pure: returns the new slot and does not change prev.
+   * Counts runs inside the current window and starts a new count only when that window rolled
+   * over. A passed stated reset on Copilot or Gemini clears the limit-hit state but keeps the
+   * count. Never stores a percent.
+   * @param {string} key chatgpt | gemini | copilot
+   * @param {object|undefined} prev Stored slot.
+   * @param {number} nowMs Time of the run.
+   * @param {{ runs?: number, limitHit?: boolean, resetsAt?: string, message?: string, stamp: string }} opts
+   */
+  function recordFreeUse(key, prev, nowMs, opts) {
+    if (!isFreeMeter(key)) {
+      throw new Error(key + ' is not a free-tier meter');
+    }
+    const before = prev && typeof prev === 'object' ? prev : {};
+    const add = Number.isInteger(opts.runs) && opts.runs > 0 ? opts.runs : 1;
+    const hadRecord = before.state === 'used' || before.state === 'capped';
+    const sameWindow = hadRecord && freeUseInWindow(key, before, nowMs);
+    const rule = FREE_USE[key];
+    let windowStartedAt;
+    if (rule.window === 'rolling5h' && sameWindow) {
+      // A missing window start comes from the earlier last use, not from this new use.
+      const stored = stampMs(before.windowStartedAt);
+      windowStartedAt =
+        Number.isFinite(stored) && !isFutureStamp(stored, nowMs)
+          ? before.windowStartedAt
+          : before.lastUsedAt || before.at;
+    } else if (rule.window === 'rolling5h') {
+      windowStartedAt = opts.stamp;
+    }
+    const runs = (sameWindow ? storedRuns(before) : 0) + add;
+    const next = {
+      state: opts.limitHit ? 'capped' : 'used',
+      at: opts.stamp,
+      updatedAt: opts.stamp,
+      lastUsedAt: opts.stamp,
+      runs,
+    };
+    if (windowStartedAt) {
+      next.windowStartedAt = windowStartedAt;
+    }
+    if (rule.cap) {
+      next.cap = rule.cap;
+    }
+    if (opts.limitHit) {
+      if (opts.resetsAt) {
+        next.resetsAt = opts.resetsAt;
+      }
+      if (opts.message) {
+        next.limitMessage = String(opts.message).slice(0, 200);
+      }
+    }
+    return next;
+  }
+
+  /**
+   * What a free-tier meter shows now. state is 'used', 'capped' or 'none' ("no recent use").
+   * A percent stored by an older post is ignored: these meters never show a percentage.
+   * On Copilot and Gemini a passed stated reset clears the limit-hit state and keeps the count.
+   */
+  function freeUseView(key, slot, nowMs) {
+    const def = meterDef(key);
+    const out = {
+      key,
+      label: def.label,
+      state: 'none',
+      lastUsedMs: NaN,
+      runs: 0,
+      cap: isFreeMeter(key) ? FREE_USE[key].cap : null,
+      limitMessage: '',
+      resetsAtMs: NaN,
+    };
+    if (!isFreeMeter(key) || !slot || typeof slot !== 'object') {
+      return out;
+    }
+    if (slot.state !== 'used' && slot.state !== 'capped') {
+      // Older percent-style posts still tell us when the model was last used.
+      const at = updatedStamp(slot);
+      if (!Number.isFinite(at) || slot.state === 'nodata') {
+        return out;
+      }
+    }
+    if (!freeUseInWindow(key, slot, nowMs)) {
+      return out;
+    }
+    out.lastUsedMs = stampMs(slot.lastUsedAt || slot.at);
+    if (!Number.isFinite(out.lastUsedMs)) {
+      out.lastUsedMs = updatedStamp(slot);
+    }
+    out.runs = storedRuns(slot);
+    const cleared = FREE_USE[key].window !== null && statedResetPassed(slot, nowMs);
+    out.state = slot.state === 'capped' && !cleared ? 'capped' : 'used';
+    if (out.state === 'capped') {
+      out.limitMessage = typeof slot.limitMessage === 'string' ? slot.limitMessage : '';
+      out.resetsAtMs = stampMs(slot.resetsAt);
+    }
+    return out;
+  }
+
   globalThis.TideMeters = Object.freeze({
     METERS,
     meterKey,
@@ -500,5 +671,8 @@
     updatedStamp,
     meterView,
     staleAfterMs,
+    isFreeMeter,
+    recordFreeUse,
+    freeUseView,
   });
 })();

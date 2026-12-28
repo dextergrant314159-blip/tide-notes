@@ -1247,6 +1247,9 @@
    */
   const REFRESH_STALE_MS = 60 * 60 * 1000;
 
+  /** A reading time up to this far ahead of now is clock skew, not a future reading. */
+  const FUTURE_SLACK_MS = 5 * 60 * 1000;
+
   /** A meter percent as stored, keeping one decimal (83.8%), unlike the rounded card number. */
   function refreshPercentText(value) {
     const n = Math.max(0, Math.min(100, Number(value) || 0));
@@ -1279,16 +1282,32 @@
   function refreshMeterLines(usage, nowMs) {
     const slots = usage && typeof usage === 'object' ? usage : {};
     return TideMeters.METERS.map((def) => {
-      const view = TideMeters.meterView(def.key, slots[def.key], nowMs);
       const name = METER_NAMES[def.key] || def.label;
+      if (TideMeters.isFreeMeter(def.key)) {
+        const free = TideMeters.freeUseView(def.key, slots[def.key], nowMs);
+        return { key: def.key, text: name + ' · ' + freeUseLines(free, nowMs).join(' · '), stale: false };
+      }
+      const view = TideMeters.meterView(def.key, slots[def.key], nowMs);
       if (view.percent == null || view.state === 'nodata') {
         return { key: def.key, text: name + ' · no reading', stale: false };
       }
-      const shown = refreshPercentText(view.percent) + (view.state === 'reset' ? ' (assumed since reset)' : '');
+      const assumed = view.state === 'reset';
+      const shown = refreshPercentText(view.percent) + (assumed ? ' (assumed since reset)' : '');
+      if (assumed) {
+        // The stored time belongs to the reading before the reset, not to the assumed 0%.
+        return { key: def.key, text: name + ' ' + shown, stale: false };
+      }
       if (!Number.isFinite(view.updatedMs)) {
         return {
           key: def.key,
           text: name + ' ' + shown + ' · reading age unknown · stale',
+          stale: true,
+        };
+      }
+      if (view.updatedMs > nowMs + FUTURE_SLACK_MS) {
+        return {
+          key: def.key,
+          text: name + ' ' + shown + ' · reading time is in the future · stale',
           stale: true,
         };
       }
@@ -1304,14 +1323,90 @@
   }
 
   /**
+   * One free-tier meter (ChatGPT, Gemini, Copilot). It never shows a percentage, because no
+   * source reports one: it shows when the model was last used and how old that is, the runs
+   * counted in the current window (against 2,000 a month for Copilot), and a limit-hit message
+   * with its stated reset. With no use recorded in the current window it says "no recent use".
+   */
+  function freeMeterRow(def, slot, nowMs) {
+    const view = TideMeters.freeUseView(def.key, slot, nowMs);
+    const lines = freeUseLines(view, nowMs);
+    return h(
+      'div',
+      {
+        className: 'meter meter-free' + (view.state === 'none' ? ' is-grey-meter' : ''),
+        'data-meter': def.key,
+        'data-meter-state': view.state === 'none' ? 'norecent' : view.state,
+      },
+      h(
+        'div',
+        { className: 'meter-top' },
+        h(
+          'div',
+          { className: 'meter-id' },
+          h('span', { className: 'meter-name' }, def.label),
+          h('span', { className: 'meter-kind' }, 'Free tier'),
+        ),
+        view.state === 'capped' ? h('span', { className: 'meter-chip stale' }, 'Limit hit') : null,
+      ),
+      ...lines.map((text) => h('div', { className: 'meter-updated' }, text)),
+    );
+  }
+
+  /** Text lines for one free-tier view, shared by the meter card and the Refresh label. */
+  function freeUseLines(view, nowMs) {
+    if (view.state === 'none') {
+      return ['no recent use'];
+    }
+    const lines = [];
+    if (Number.isFinite(view.lastUsedMs)) {
+      lines.push(
+        'Last used ' +
+          meterStampText(view.lastUsedMs) +
+          ' · ' +
+          readingAgeText(Math.max(0, nowMs - view.lastUsedMs)) +
+          ' ago',
+      );
+    } else {
+      lines.push('Last used time unknown');
+    }
+    if (view.runs > 0) {
+      lines.push(
+        view.cap
+          ? view.runs + ' of ' + view.cap.toLocaleString('en-US') + ' counted this month'
+          : view.runs + (view.runs === 1 ? ' run' : ' runs') + ' counted in this window',
+      );
+    }
+    if (view.state === 'capped') {
+      const until = Number.isFinite(view.resetsAtMs)
+        ? ' until ' + meterStampText(view.resetsAtMs)
+        : ' (reset time not stated)';
+      lines.push('Limit hit' + until + (view.limitMessage ? ' · ' + view.limitMessage : ''));
+    }
+    return lines;
+  }
+
+  /**
    * The Refresh button text after a successful refresh: the time the data was published, never
    * the time of the click, so it cannot suggest the readings are newer than the published file.
    */
   function refreshButtonLabel(data) {
     const published = Date.parse((data && data.updatedIso) || '');
-    return Number.isFinite(published)
-      ? 'Published ' + meterClock(published)
-      : 'Publish time unknown';
+    if (!Number.isFinite(published)) {
+      return 'Publish time unknown';
+    }
+    // Add the day when the publish was not today, so the clock time is not ambiguous.
+    const day = (ms) =>
+      new Date(ms).toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles' });
+    if (day(published) !== day(Date.now())) {
+      const date = new Date(published).toLocaleDateString('en-US', {
+        timeZone: 'America/Los_Angeles',
+        month: 'short',
+        day: 'numeric',
+      });
+      return 'Published ' + date + ', ' + meterClock(published);
+    }
+    return 'Published ' + meterClock(published);
   }
 
   // Exposed for the board-rule tests (tools/site-board.test.mjs). The page itself does not read it.
@@ -1327,6 +1422,7 @@
     refreshMeterLines,
     refreshButtonLabel,
     REFRESH_STALE_MS,
+    freeUseLines,
     DONE_PAGE,
   });
 
@@ -1603,6 +1699,9 @@
     });
     const missing = [];
     const card = (def, compact) => {
+      if (TideMeters.isFreeMeter(def.key)) {
+        return freeMeterRow(def, slots[def.key], now);
+      }
       if (TideMeters.meterView(def.key, slots[def.key], now).state === 'nodata') {
         missing.push(def.label);
         return null;
