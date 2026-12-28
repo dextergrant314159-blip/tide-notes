@@ -496,6 +496,7 @@ body {
 }
 .tools {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
   margin-top: 6px;
@@ -1622,4 +1623,16 @@ summary:focus-visible {
 .done-count {
   color: var(--muted);
   font-size: 12px;
+}
+
+/* Reading ages shown under Refresh: publish time, then one line per meter. */
+.refresh-ages {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: right;
+}
+.refresh-ages .is-stale-field {
+  color: var(--muted);
+  font-style: italic;
 }

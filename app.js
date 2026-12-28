@@ -1237,6 +1237,83 @@
     return agoText(ms, nowMs).replace(/ ago$/, '');
   }
 
+  // ---- Refresh label: publish time and reading ages ------------------------------------------
+
+  /**
+   * A reading older than this is marked stale on the Refresh label. One hour: during active work
+   * the shared weekly allowance moves several points an hour, so an older reading can already be
+   * well behind the real number (Dec 27: 83.8% posted at 1:41 PM while real usage was 91% at
+   * 4:00 PM). The meter cards keep their own longer grey-out windows.
+   */
+  const REFRESH_STALE_MS = 60 * 60 * 1000;
+
+  /** A meter percent as stored, keeping one decimal (83.8%), unlike the rounded card number. */
+  function refreshPercentText(value) {
+    const n = Math.max(0, Math.min(100, Number(value) || 0));
+    return Math.round(n * 10) / 10 + '%';
+  }
+
+  /** "under 1m", "45m", "2h 20m" or "3d 4h" for an age in milliseconds. */
+  function readingAgeText(ageMs) {
+    const min = Math.max(0, Math.floor(ageMs / 60000));
+    if (min < 1) {
+      return 'under 1m';
+    }
+    if (min < 60) {
+      return min + 'm';
+    }
+    if (min < 1440) {
+      const rest = min % 60;
+      return Math.floor(min / 60) + 'h' + (rest ? ' ' + rest + 'm' : '');
+    }
+    const hours = Math.floor((min % 1440) / 60);
+    return Math.floor(min / 1440) + 'd' + (hours ? ' ' + hours + 'h' : '');
+  }
+
+  /**
+   * One line per meter for the Refresh label, e.g. "Grok Bot 83.8% · reading 2h 20m old", with
+   * " · stale" added once the reading is older than REFRESH_STALE_MS. A meter with no reading
+   * says "no reading"; a reading with no usable time says "reading age unknown" and is stale.
+   * @returns {{ key: string, text: string, stale: boolean }[]} In meter display order.
+   */
+  function refreshMeterLines(usage, nowMs) {
+    const slots = usage && typeof usage === 'object' ? usage : {};
+    return TideMeters.METERS.map((def) => {
+      const view = TideMeters.meterView(def.key, slots[def.key], nowMs);
+      const name = METER_NAMES[def.key] || def.label;
+      if (view.percent == null || view.state === 'nodata') {
+        return { key: def.key, text: name + ' · no reading', stale: false };
+      }
+      const shown = refreshPercentText(view.percent) + (view.state === 'reset' ? ' (assumed since reset)' : '');
+      if (!Number.isFinite(view.updatedMs)) {
+        return {
+          key: def.key,
+          text: name + ' ' + shown + ' · reading age unknown · stale',
+          stale: true,
+        };
+      }
+      const age = Math.max(0, nowMs - view.updatedMs);
+      const stale = age > REFRESH_STALE_MS;
+      return {
+        key: def.key,
+        text:
+          name + ' ' + shown + ' · reading ' + readingAgeText(age) + ' old' + (stale ? ' · stale' : ''),
+        stale,
+      };
+    });
+  }
+
+  /**
+   * The Refresh button text after a successful refresh: the time the data was published, never
+   * the time of the click, so it cannot suggest the readings are newer than the published file.
+   */
+  function refreshButtonLabel(data) {
+    const published = Date.parse((data && data.updatedIso) || '');
+    return Number.isFinite(published)
+      ? 'Published ' + meterClock(published)
+      : 'Publish time unknown';
+  }
+
   // Exposed for the board-rule tests (tools/site-board.test.mjs). The page itself does not read it.
   globalThis.TideNotesBoard = Object.freeze({
     waitsOnOwner,
@@ -1246,6 +1323,10 @@
     doneSummaryLines,
     clipWords,
     doneWindow,
+    readingAgeText,
+    refreshMeterLines,
+    refreshButtonLabel,
+    REFRESH_STALE_MS,
     DONE_PAGE,
   });
 
@@ -2017,6 +2098,7 @@
                   'Refresh',
                 ),
                 h('span', { className: 'refresh-status', role: 'status' }),
+                refreshAges(data),
                 h('button', { type: 'button', onclick: lock }, 'Lock'),
               ),
             ),
@@ -2253,7 +2335,8 @@
   /**
    * Refresh button: force a network fetch of the encrypted data (cache-busting query plus
    * no-store), decrypt and redraw every meter and card, and show progress or the error on the
-   * button itself.
+   * button itself. The button then names the publish time of the data ("Published <time>"),
+   * and the list under it gives each meter's reading age.
    */
   async function refresh(event) {
     let button = event && event.currentTarget;
@@ -2286,7 +2369,8 @@
       sessionKey = key;
       current = null;
       render(data, env);
-      say('Updated ' + meterClock(Date.now()));
+      showRefreshAges(data);
+      say(refreshButtonLabel(data));
     } catch (err) {
       say('Refresh failed');
       const status = root.querySelector('.refresh-status');
@@ -2304,6 +2388,51 @@
           }
         }, 4000);
       }
+    }
+  }
+
+  /**
+   * The reading-age list under Refresh: when the data was published, then one line per meter
+   * with how old its reading is. Shown after a Refresh and kept across redraws until the next
+   * Refresh, so the ages stay readable after the button text returns to "Refresh".
+   */
+  let refreshAgesShown = false;
+
+  function refreshAges(data) {
+    if (!refreshAgesShown) {
+      return null;
+    }
+    const now = Date.now();
+    const published = Date.parse(data.updatedIso || '');
+    return h(
+      'div',
+      { className: 'refresh-ages', role: 'status', 'data-refresh-ages': 'true' },
+      h(
+        'div',
+        { className: 'refresh-ages-head' },
+        Number.isFinite(published)
+          ? 'Data published ' + meterStampText(published)
+          : 'Data publish time unknown',
+      ),
+      ...refreshMeterLines(data.usage, now).map((line) =>
+        h(
+          'div',
+          {
+            className: 'refresh-age' + (line.stale ? ' is-stale-field' : ''),
+            'data-refresh-meter': line.key,
+            'data-refresh-stale': line.stale ? 'true' : 'false',
+          },
+          line.text,
+        ),
+      ),
+    );
+  }
+
+  function showRefreshAges(data) {
+    refreshAgesShown = true;
+    const tools = root.querySelector('.tools');
+    if (tools && !root.querySelector('.refresh-ages')) {
+      tools.appendChild(refreshAges(data));
     }
   }
 
